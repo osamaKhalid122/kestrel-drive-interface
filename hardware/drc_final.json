@@ -1,0 +1,80 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-28T12:58:21+0500",
+    "kicad_version": "9.0.2",
+    "schematic_parity": [],
+    "source": "kdi1.kicad_pcb",
+    "unconnected_items": [],
+    "violations": [
+        {
+            "description": "Silkscreen clipped by board edge (board setup constraints silk clearance 0.1500 mm; actual 0.0400 mm)",
+            "items": [
+                {
+                    "description": "Segment on Edge.Cuts",
+                    "pos": {
+                        "x": 108.0,
+                        "y": 75.0
+                    },
+                    "uuid": "28f17a17-0806-4153-a4e0-d194a601cc53"
+                },
+                {
+                    "description": "Segment of J7 on F.Silkscreen",
+                    "pos": {
+                        "x": 57.8,
+                        "y": 73.0
+                    },
+                    "uuid": "591e77d1-37c8-48c1-8421-bad7dae39df4"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_edge_clearance"
+        },
+        {
+            "description": "Silkscreen clipped by board edge (board setup constraints silk clearance 0.1500 mm; actual 0.0400 mm)",
+            "items": [
+                {
+                    "description": "Segment on Edge.Cuts",
+                    "pos": {
+                        "x": 108.0,
+                        "y": 75.0
+                    },
+                    "uuid": "28f17a17-0806-4153-a4e0-d194a601cc53"
+                },
+                {
+                    "description": "Segment of J7 on F.Silkscreen",
+                    "pos": {
+                        "x": 57.8,
+                        "y": 74.9
+                    },
+                    "uuid": "4b21a97c-7dba-4890-80c0-4b5770cc882d"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_edge_clearance"
+        },
+        {
+            "description": "Silkscreen clipped by board edge (board setup constraints silk clearance 0.1500 mm; actual 0.0400 mm)",
+            "items": [
+                {
+                    "description": "Segment on Edge.Cuts",
+                    "pos": {
+                        "x": 108.0,
+                        "y": 75.0
+                    },
+                    "uuid": "28f17a17-0806-4153-a4e0-d194a601cc53"
+                },
+                {
+                    "description": "Segment of J7 on F.Silkscreen",
+                    "pos": {
+                        "x": 67.2,
+                        "y": 73.0
+                    },
+                    "uuid": "4c2e9e48-3cd3-4b39-977d-81a41c04c472"
+                }
+            ],
+            "severity": "warning",
+            "type": "silk_edge_clearance"
+        }
+    ]
+}

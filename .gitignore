@@ -1,0 +1,16 @@
+# KiCad backups and locks
+*-backups/
+*.bak
+*.kicad_sch-bak
+*.kicad_pcb-bak
+_autosave-*
+*.kicad_prl.bak
+fp-info-cache
+*.lck
+~*.lck
+# KiCad local/temp
+*.000
+*.net.bak
+# Python
+__pycache__/
+*.pyc
