@@ -52,6 +52,8 @@ Netlist cross-check: the PDF export of the rev C schematic is byte-identical to 
 
 All other GPIO pins are unconnected (NC in the netlist): PA3–PA6, PA8–PA10, PA15, PB2, PB4–PB10, PB14, PB15, PC0, PC2_C, PC3_C, PC6–PC15, PD4–PD7, PD10–PD15, PE0, PE1, PE7–PE15. Configure them as analog inputs to cut leakage and noise.
 
+**Rev D additions (hardware lead, not yet checked against the rev D schematic):** PD5 = OV_FAULT_MCU, input, EXTI5 rising edge, active-high, about 2.9 V when tripped via R58 100k / R59 150k with C51 10 nF. PA6 = LV_OUT_SENSE, analog, ADC12_INP3, divider R60 100k / R61 5.1k (gain 51/1051), C52 100 nF, BAT54S clamps, same sample time as PA0. On rev C both pins stay NC and are configured as analog inputs.
+
 **RMII mapping check: PASS.** All seven RMII signals plus MDC/MDIO land on pins that carry the ETH alternate function at AF11 (DS13313 Table 8, cited per row). RMII is selected with SYSCFG_PMCR EPIS[2:0] = 100 (RM0468 §12.4.1, p.528). No RMII pin conflict was found.
 
 ## 2. Signals the MCU cannot see
