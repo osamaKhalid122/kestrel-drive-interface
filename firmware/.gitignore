@@ -1,0 +1,6 @@
+out_host/
+*.o
+*.gcda
+*.gcno
+*.gcov
+*.su
