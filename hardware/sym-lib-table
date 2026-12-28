@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "kdi1_local")(type "KiCad")(uri "${KIPRJMOD}/kdi1_local.kicad_sym")(options "")(descr "KDI-1 local verified IC symbols"))
+)
