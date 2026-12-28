@@ -43,7 +43,7 @@
 #define SAFETY_VBAT_ENABLE_MIN_MV       (11500u)
 #define SAFETY_VBAT_ENABLE_MAX_MV       (43000u)
 #define SAFETY_VBAT_CUT_MIN_MV          (11000u)
-#define SAFETY_VBAT_CUT_MAX_MV          (45500u)
+#define SAFETY_VBAT_CUT_MAX_MV          (44000u) /* architecture v1.2 section 9; hardware lead OV analysis (U8 TL431AQDBZRQ1, TI SGLS302G): lowest trip 45.2 V */
 #define SAFETY_VBAT_DEBOUNCE_SAMPLES    (3u)
 #define SAFETY_VBAT_STALE_MS            (60u)
 

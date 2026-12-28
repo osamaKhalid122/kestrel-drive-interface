@@ -666,13 +666,24 @@ static void test_vbat_debounce_and_stale(void)
     step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
 
-    /* 3 NEW OV samples (> 45500 mV) -> VBAT_OVERVOLT */
+    /* WP2.1 OV boundary: 44000 mV (3+ new samples) MUST NOT trip */
     host_stubs_reset();
     reach_lv_on(&cfg);
-    feed_vbat(45501u, true); step_ms(20u);
-    feed_vbat(45501u, true); step_ms(20u);
-    feed_vbat(45501u, true); step_ms(20u);
+    feed_vbat(44000u, true); step_ms(20u);
+    feed_vbat(44000u, true); step_ms(20u);
+    feed_vbat(44000u, true); step_ms(20u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    TEST_ASSERT_TRUE(safety_ctrl_get_status().lv_commanded);
+
+    /* WP2.1 OV boundary: 44001 mV MUST NOT trip after 2 new sample_seq values; MUST trip on 3rd */
+    safety_ctrl_monitor_result(true);
+    feed_vbat(44001u, true); step_ms(20u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    feed_vbat(44001u, true); step_ms(20u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    feed_vbat(44001u, true); step_ms(20u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
     TEST_ASSERT_BITS(SAFETY_FAULT_VBAT_OVERVOLT, SAFETY_FAULT_VBAT_OVERVOLT, safety_ctrl_get_status().fault_flags);
 
     /* Stale sample_seq (> 60 ms without increment) -> VBAT_INVALID */

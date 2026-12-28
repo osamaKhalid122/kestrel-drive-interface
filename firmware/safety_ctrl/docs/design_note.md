@@ -1,10 +1,12 @@
-# WP2 `safety_ctrl` — Design Note (Rev 4)
+# WP2 `safety_ctrl` — Design Note (Rev 4.1)
 
 - **Product / Board:** Kestrel Drive Interface (KDI-1), STM32H723VGT6 (LQFP-100, 400 MHz VOS1), FreeRTOS, ISO 26262 ASIL D target
 - **Controlled Load:** 48 V motor inverter LV feed (`LV_EN` on `PD3`, switched output `+LV_IN_INV`)
 - **Baseline:** `architecture.md` v1.0 (KDI-1), `docs/deviations.md` (`DEV-001`..`DEV-006`)
 - **References:** RM0468 Rev 3, DS13313 Rev 5, UM2331 Rev 9, `[INV-DOC-1]` (inverter documentation Rev 1.5), `[INV-DOC-2]` (inverter datasheet Rev 3), `[INV-DOC-3]` (CAN DBC), `[INV-DOC-4]` (vendor configuration tool manual).
-- **Revision:** Rev 4 — consolidates all R1 (`ED-01`..`ED-21`), R2 (`ED-22`..`ED-31`, `AC-04`..`AC-06`), and Final Review (`FR-01`..`FR-11`) changes into one consistent document with zero stale Rev 2 contradictions.
+- **Revision History:**
+  - **Rev 4:** Consolidates all R1 (`ED-01`..`ED-21`), R2 (`ED-22`..`ED-31`, `AC-04`..`AC-06`), and Final Review (`FR-01`..`FR-11`) changes into one consistent document with zero stale Rev 2 contradictions.
+  - **Rev 4.1 (WP2.1):** Lowered `SAFETY_VBAT_CUT_MAX_MV` to `44000 mV` (previously above the lowest hardware OV trip) (architecture v1.2 section 9; hardware lead OV analysis (U8 TL431AQDBZRQ1, TI SGLS302G): lowest trip 45.2 V) so the software runtime over-voltage cut stays below the lowest hardware OV trip threshold (45.2–48.1 V, typ 46.54 V). Enable window (`11500..43000 mV`) and under-voltage cut (`11000 mV`) unchanged.
 
 ---
 
@@ -52,7 +54,7 @@ Out of scope for WP2 (owned by other work packages):
 ## 3. VBAT Monitoring & Reaction-Time Derivation (AC-01, AC-05, ED-29, FR-09)
 - **Thresholds (Lead rulings, `architecture.md` v1.0 §9–§10):**
   - Enable window: `11500..43000 mV` (`SAFETY_VBAT_ENABLE_MIN_MV` / `MAX_MV`).
-  - Runtime cut: `< 11000 mV` (`SAFETY_FAULT_VBAT_UNDERVOLT`) or `> 45500 mV` (`SAFETY_FAULT_VBAT_OVERVOLT`).
+  - Runtime cut: `< 11000 mV` (`SAFETY_FAULT_VBAT_UNDERVOLT`) or `> 44000 mV` (`SAFETY_FAULT_VBAT_OVERVOLT`; architecture v1.2 section 9; hardware lead OV analysis (U8 TL431AQDBZRQ1, TI SGLS302G): lowest trip 45.2 V).
 - **WP3 Contract (`AC-05`, `ED-29`):** `vbat_if_get_mv(&mv, &sample_seq, &valid)` delivers WP3's **unsmoothed median-of-3** value (no EMA; EMA is telemetry-only). `sample_seq` starts at `1u` after boot (`0u` is reserved for `lv_sm_init()`).
 - **Debounce & Staleness:** `lv_sm_init()` initializes `last_vbat_seq_sm3 = 0u` and `last_vbat_seq_ms_sm3 = init_ms`. Runtime VBAT cuts after `3` consecutive **new** (`sample_seq != last_vbat_seq`) out-of-range samples. If no new `sample_seq` arrives for `> 60 ms` (`SAFETY_VBAT_STALE_MS`), `SAFETY_FAULT_VBAT_INVALID` latches immediately (and in `STANDBY_LV_OFF`, `ENABLE` is refused with `SAFETY_REFUSE_VBAT_INVALID`, WP2-FR-09).
 - **Worst-Case Software Reaction Time (UNVERIFIED derivation):** up to `20 ms` to complete median-of-3 window + `3 × 20 ms = 60 ms` for 3 new out-of-range samples + `1 ms` `safety_ctrl` step = **~81 ms** (**UNVERIFIED** until WP3 ADC cadence is measured on hardware).
