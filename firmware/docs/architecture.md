@@ -1,4 +1,4 @@
-# Kestrel Drive Interface (KDI-1): firmware architecture (v1.3, ASIL D architecture, not achieved)
+# Kestrel Drive Interface (KDI-1): firmware architecture (v1.4, ASIL D architecture, not achieved)
 
 Status: baseline. FreeRTOS at 400 MHz on VOS1 and the ISO 26262 ASIL D target are approved by Osama. All remaining architecture decisions are made by the firmware lead and recorded in section 23 (Osama delegated them on 2026-12-28).
 Target: STM32H723VGT6 on the rev C interface board, with rev D changes (OV_FAULT_MCU on PD5, LV_OUT_SENSE on PA6, per the hardware lead; still to be checked against the rev D schematic). Inputs are pinmap.md and inverter-interface-facts.md in this folder.
@@ -12,6 +12,7 @@ Anything not confirmed by a source is marked **UNVERIFIED**. Numbers I computed 
 | v1.1 | 2026-12-28 | Section 23: architecture decisions D1-D10 made by the firmware lead (decomposition target, RTOS wrapper, own self-tests, FTTI 500 ms target, CAN supervisory role, loss-of-source reaction, service-port-only enable with unlock, no v1 bootloader, inverter fault cuts feed, repo layout). Rev D pins PD5 (OV_FAULT_MCU) and PA6 (LV_OUT_SENSE) from the hardware lead. |
 | v1.2 | 2026-12-28 | D1: rev D is QM, claim "ASIL D architecture, not achieved"; ext_wdg_if moved to REV_E. VBAT runtime cut lowered from 45.5 V to 44.0 V against the confirmed OV trip worst case (45.2-48.1 V). |
 | v1.3 | 2026-12-28 | D11: hardware OV comparator is the primary overvoltage barrier; the software 44.0 V cut is a secondary layer and is not required to act first (review WP2-AC-07). Corrected the divider tolerance statement. Removed stale "pins not assigned" and "provisional" prose (WP2-AC-08). |
+| v1.4 | 2026-12-28 | Hardware lead full OV worst case including TL431A temperature drift: trip 44.40-49.01 V, release 41.23-45.94 V, minimum hysteresis 2.97 V; lowest trip for plausibility is now 44.4 V (was 45.2 V). Runtime cut stays 44.0 V under D11. Enable additionally requires OV_FAULT_MCU inactive on rev D, because release can be as low as 41.23 V, inside the enable window. |
 
 ## 1. Role and scope
 The board is the vehicle-side host for one inverter. It:
@@ -161,7 +162,7 @@ lwIP (STABLE-2_2_1 is the current upstream stable tag), with NO_SYS = 0 and its 
   - VBAT fault reaction (derivation, UNVERIFIED): worst case the step happens just after a sample. Sample 1 after the step: median still in range. Sample 2: median out of range, debounce count 1. Sample 3: count 2. Sample 4: count 3, fault. That is 4 sample periods x 20 ms = 80 ms, plus up to 1 ms until the next safety_ctrl cycle, so about 81 ms. The earlier 121 ms figure counted the median latency twice.
   - Stale data: if sample_seq does not change for more than 60 ms, that is a VBAT fault (derivation: 3 sample periods).
   - Interface: vbat_if returns {mv, sample_seq, valid}.
-  - Rationale: the hardware OV trip is 46.54 V typical with a worst-case range of 45.2-48.1 V, and release is 43.41 V typical (hardware lead analysis of U8 TL431AQDBZRQ1, R50 100k, R53 5.9k, R57 150k, TI SGLS302G; release worst case pending). The runtime cut of 44.0 V sits 1.2 V (about 2.7 %) below the lowest possible trip at nominal gain. With R45 100k and R46 5.1k both ±1 %, the worst-case divider gain error is +1.92 % / -1.886 % (derivation, review WP2-AC-07), so a 44.0 V reading can mean about 44.85 V true VBAT, leaving about 0.35 V before ADC TUE, VREFINT error and tempco. Software is therefore **not** guaranteed to act before the hardware cutoff; per D11 that is acceptable, because the hardware trip is itself a safe outcome. Without a stored one-point calibration, rev D builds report "uncalibrated". The enable limit of 43.0 V keeps 1.0 V hysteresis to the runtime cut. The old 11-52 V window reached above the hardware trip, so between about 46.5 V and 52 V software could drive PD3 high while hardware held the feed off. The inverter LV range is 11-52 V ([INV-DOC-2] p.3); the firmware window is deliberately narrower.
+  - Rationale: hardware lead analysis of U8 TL431AQDBZRQ1 (R50 100k, R53 5.9k, R57 150k, TI SGLS302G) with ±1 % V_REF, ±1 % resistors and I_REF 0-4 µA: at 25 °C, trip 45.02/46.55/48.11 V and release 41.85/43.41/45.05 V (min/typ/max), minimum hysteresis 2.97 V; including TL431A temperature drift, trip 44.40-49.01 V and release 41.23-45.94 V. The lowest possible trip used for plausibility is **44.4 V**. The runtime cut of 44.0 V sits only 0.4 V below that at nominal gain. With R45 100k and R46 5.1k both ±1 %, the worst-case divider gain error is +1.92 % / -1.886 % (derivation, review WP2-AC-07), so a 44.0 V reading can mean about 44.85 V true VBAT, leaving about 0.35 V before ADC TUE, VREFINT error and tempco. Software is therefore **not** guaranteed to act before the hardware cutoff (with 44.4 V lowest trip it can be the hardware that acts first); per D11 that is acceptable, because the hardware trip is itself a safe outcome. Without a stored one-point calibration, rev D builds report "uncalibrated". The enable limit of 43.0 V keeps 1.0 V hysteresis to the runtime cut. Because the hardware release can be as low as 41.23 V, the comparator may still be tripped while VBAT is inside the enable window, so on rev D the enable gate also requires OV_FAULT_MCU (PD5) to read inactive (TSR-10). The old 11-52 V window reached above the hardware trip, so between about 46.5 V and 52 V software could drive PD3 high while hardware held the feed off. The inverter LV range is 11-52 V ([INV-DOC-2] p.3); the firmware window is deliberately narrower.
   - The limits are compile-time constants. Changing them needs a lead decision.
 - Analog watchdog on ADC1 for a fast over- or under-voltage event, posted to safety_ctrl, set to the runtime cut limits (below 11.0 V, above 44.0 V). Its reaction does not wait for the 50 Hz software filter or the debounce.
 - Rev D adds a switched LV output readback on an ADC pin with the same divider topology (HW-LEAD item 7). It is sampled the same way, in the same scan. Net name LV_OUT_SENSE on PA6 (ADC12_INP3, R60 100k / R61 5.1k), per the hardware lead.
@@ -357,7 +358,7 @@ FAULT_OFF   -> STANDBY_LV_OFF  only by explicit clear from a source in the fault
 ```
 Other rules:
 - After any reset, including an IWDG reset, the board comes up in SAFE_OFF and **never re-enables the LV feed automatically**.
-- VBAT limits are those in section 9 (enable 11.5-43.0 V, runtime cut below 11.0 V or above 44.0 V, debounce on 3 consecutive new samples by sample_seq, stale sample_seq over 60 ms is a fault). Set against the confirmed OV trip tolerance (lowest trip 45.2 V).
+- VBAT limits are those in section 9 (enable 11.5-43.0 V, runtime cut below 11.0 V or above 44.0 V, debounce on 3 consecutive new samples by sample_seq, stale sample_seq over 60 ms is a fault). Hardware OV comparator is primary (D11); lowest trip 44.4 V including drift (v1.4).
 - **Fault clear:** accepted from the service port only by default. The fault-clear source mask is a compile-time constant, separate from the enable-source mask.
 - **CAN_STB (PD2):** driven low (normal mode) from LV_ENABLING, matching section 14. The TCAN1044 cannot receive normal frames in standby, so telemetry cannot be seen before PD2 is released. PD2 returns to standby in STANDBY_LV_OFF and FAULT_OFF.
 - **Stale upstream commands:** can_inv owns this. It requests disable through the normal request path; safety_ctrl has no host command timeout of its own.
@@ -524,7 +525,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 | USB VBUS | Disable VBUS sensing; force B-session valid. | Device-only port, intentional. | HW-LEAD item 5; RM0468 p.2646, p.2666 |
 | T1 role | Default Follower; firmware can set Leader via 0x1834 bit 14. | Strap default. | HW-LEAD item 4; SNLS654D section 7.4.11 |
 | Rev D | OV_FAULT EXTI input and switched LV output ADC readback planned as safety_ctrl diagnostics. Nets OV_FAULT_MCU and LV_OUT_SENSE; pins still being assigned. | Gives observability the rev C board lacks. | HW-LEAD item 7 |
-| VBAT limits | Enable only 11.5-43.0 V; runtime cut below 11.0 V or above 44.0 V; debounce 3 consecutive new median samples by sample_seq (about 60 ms, derived). | Software acts before the lowest worst-case hardware OV trip of 45.2 V (typ 46.54 V, release typ 43.41 V). | DESIGN_NOTE rev C; lead decision |
+| VBAT limits | Enable only 11.5-43.0 V; runtime cut below 11.0 V or above 44.0 V; debounce 3 consecutive new median samples by sample_seq (about 60 ms, derived). | Hardware OV comparator is the primary barrier (D11); lowest trip 44.4 V including drift (typ 46.55 V, release 41.23-45.94 V). | DESIGN_NOTE rev C; lead decision |
 | Supervision | IWDG refresh gated only on safety_ctrl program-flow signature and monitor verdict; monitor checks safety_ctrl and can_inv at 100 ms; eth_net and service QM. | A QM hang must not reset the MCU and drop LV. | Lead decision |
 | Fault clear | Service port only by default; separate compile-time mask. | Limits who can clear a latched fault. | Lead decision |
 | Privileged gateway | WP1 owns the FreeRTOS-MPU SVC gateway for lv_output_set() and iwdg_if_refresh(), a can_inv-only PD2 BSRR service, and one GPIOD LCKR lock. | One owner for privileged code; PD2 and PD3 share GPIOD. | Lead decision |
@@ -541,7 +542,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 - ENCODER_POWER limit.
 - inverter internal termination.
 - Rev D pins OV_FAULT_MCU = PD5 (EXTI5, rising, active-high) and LV_OUT_SENSE = PA6 (ADC12_INP3, divider 100k/5.1k) per the hardware lead; not yet checked against the schematic.
-- Hardware OV release worst case (trip answered: 45.2-48.1 V).
+- Hardware OV worst case answered (v1.4): trip 44.40-49.01 V, release 41.23-45.94 V including drift.
 - External window watchdog choice (TPS3850-Q1 or TPS3431-Q1), timing and WDI pin.
 - T_shutdown 2000 ms, T_settle 50 ms, T_plaus 100 ms.
 - IWDG_WINR window value (about 25 ms), until WP1 computes it.
@@ -574,4 +575,4 @@ Work package order: WP1 Platform, then WP8 Test/CI (includes review item FR-12: 
 For the hardware lead (direct contact):
 1. Rev D pins: answered (OV_FAULT_MCU PD5/EXTI5, LV_OUT_SENSE PA6/ADC12_INP3); to be checked against the schematic.
 2. External window watchdog and 3. second series switch: not in rev D, rev E candidates (D1).
-4. OV trip tolerance answered (45.2-48.1 V worst case, typ 46.54 V); release worst case pending from the hardware lead.
+4. OV trip and release worst case answered (v1.4): trip 44.40-49.01 V, release 41.23-45.94 V including TL431A drift; 44.4 V is the lowest trip.
