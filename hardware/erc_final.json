@@ -1,0 +1,54 @@
+{
+    "$schema": "https://schemas.kicad.org/erc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-28T12:58:22+0500",
+    "kicad_version": "9.0.2",
+    "sheets": [
+        {
+            "path": "/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246",
+            "violations": []
+        },
+        {
+            "path": "/1. Power Input & Automotive Protection/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/d14c145d-5178-5da1-9ed2-17ffe456bcaf",
+            "violations": []
+        },
+        {
+            "path": "/2. DC-DC Regulators (+5V & +3V3)/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/9422e93f-87b4-5918-b020-dd1d179cd596",
+            "violations": []
+        },
+        {
+            "path": "/3. MCU - STM32H723VGT6 (LQFP-100)/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/b4a06691-fea0-5f14-9d1a-8bec2f2d84b2",
+            "violations": []
+        },
+        {
+            "path": "/4. CAN FD Interface (TCAN1044V-Q1)/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/2a9ee63b-caa9-581e-bfb6-0d4df44e622c",
+            "violations": []
+        },
+        {
+            "path": "/5. 100BASE-T1 PHY (DP83TC812R-Q1)/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/14de7cb5-fb49-564e-b286-817810fd404e",
+            "violations": []
+        },
+        {
+            "path": "/6. Inverter LV Connector & I/O/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/d7c60ea0-bdf5-5506-82e1-a3d4da450bc4",
+            "violations": []
+        },
+        {
+            "path": "/7. Motor-Sensor Pass-Through/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/5aef022f-56cf-5ae7-bd7b-f03cf51ff75e",
+            "violations": []
+        },
+        {
+            "path": "/8. Debug, USB-C, UART & Status LEDs/",
+            "uuid_path": "/d4659edb-bb9c-5aa9-b52e-0012c4af7246/ad6c81a1-99fb-5047-a3aa-2826c4f91ee7",
+            "violations": []
+        }
+    ],
+    "source": "kdi1.kicad_sch"
+}

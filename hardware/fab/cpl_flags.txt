@@ -1,0 +1,25 @@
+KDI-1 (Kestrel Drive Interface) Rev D — JLCPCB CPL Placement Flags
+==================================================================
+Verify the following items in JLCPCB's interactive placement preview before ordering:
+
+1. D4 (PESD2ETH1G-TR, LCSC C2594873, SOT-23) — VERIFIED via EasyEDA pad-fit (180 deg, 0 offset)
+   - Swapped from PESD2ETH1GT-QR (C20235764, no EasyEDA footprint) to Nexperia PESD2ETH1G-TR (C2594873, AEC-Q101, OPEN Alliance 100BASE-T1, Cd < 2 pF).
+   - EasyEDA TO-236AB_L2.9-W1.3-P0.95-LS2.3-BR pads: pin1(+1.05,+0.95), pin2(+1.05,-0.95), pin3(-1.05,0.0) vs KiCad SOT-23 pin1(-0.938,-0.95), pin2(-0.938,+0.95), pin3(+0.938,0.0) -> exact 180 deg, 0.0 mm offset (matches verified D23).
+
+2. J7 (TYPE-C-31-M-12, LCSC C165948, USB-C receptacle) — CONFLICTING DATABASE VS PAD-FIT
+   - Community rotation DB lists 180 deg; EasyEDA pad-fit gives 0 deg (with y_off = -1.571 mm KiCad / +1.571 mm CPL Mid Y).
+   - CPL uses pad-fit 0 deg and +1.571 mm Mid Y offset.
+   - MUST verify connector orientation and edge alignment in JLCPCB placement preview.
+
+3. D23 (BAT54S, LCSC C7420333, SOT-23) — VERIFIED via EasyEDA pad-fit (180 deg, 0 offset)
+   - EasyEDA SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR pads: pin1(+1.0,+0.95), pin2(+1.0,-0.95), pin3(-1.0,0.0) vs KiCad pin1(-0.938,-0.95), pin2(-0.938,+0.95), pin3(+0.938,0.0) -> exact 180 deg.
+   - Row added to rotation_table.csv along with C51, C52, R58, R59, R60, R61 (all 0 deg symmetric 0603).
+
+4. Placed SMD parts with NO row in rotation_table.csv: 0
+
+5. Additional offset / polarity sanity checks recommended in JLCPCB preview (corrections from kdi1_rotation_table.csv):
+   - Q2 (TO-252, C115990): rot_correction = 0 deg, x_off = -1.843 mm (LCSC origin toward tab).
+   - U3 (SOT-23-6 -BR, C90061): 180 deg vs U1/U7 (SOT-23-6 -BL, C2941042/C2827654): 270 deg.
+   - U5 (SOIC-8, C1852061): 270 deg; U2 (SO-PowerPAD-8, C44377): 270 deg.
+   - U4 (LQFP-100, C730142): 270 deg; U6 (DP83TC812 VQFN-36, C3225810): 0 deg.
+   - Q1 (TDSON-8, C454270): 270 deg; J4 (2x05 1.27 mm SMD header, C2935458): 270 deg; D13 (LED 0603, C165983): 0 deg, check polarity.

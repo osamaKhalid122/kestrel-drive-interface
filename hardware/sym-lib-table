@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "kdi1_local")(type "KiCad")(uri "${KIPRJMOD}/kdi1_local.kicad_sym")(options "")(descr "the motor inverter local verified IC symbols"))
+)
