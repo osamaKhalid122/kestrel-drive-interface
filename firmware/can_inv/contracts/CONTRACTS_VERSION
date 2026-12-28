@@ -1,0 +1,18 @@
+KDI-1 WP4 CAN contract copies (read-only). Re-copied 2026-12-28 (UTC+5) against frozen contracts v1.2.
+Contract pack: v1.2 FROZEN baseline (Lead ask-dsi6ja). The 7 vendored contract files match manifest.sha256 of the v1.2 pack.
+Sources: lead contracts/ (include, stubs), WP1 platform/include, WP2 safety_ctrl/include.
+
+sha256  file
+9e35b620a51bb7041ce8b5d473314161db814afd21159ada8d4c0c4ec4bbc438  contracts/include/can_inv_if.h
+ccbbc22280ddc5db9b61516868b6708dea8ea6ab3331314d0d71643fafd04a2f  contracts/include/osal.h
+df5a3765e5a8be48016826a86d0ac7cd336c5e7b3a9c350982cde2a844dbee1c  contracts/include/supervision_if.h
+65db7d03c48a762f22b5ec94c0aba53db739773256ed383e75229dda1f2d6322  contracts/stubs/can_inv_if_stub.c
+b3375ee1fb3eb55dee1c4be251e639d55ae63d42caa6129ca6402cff1d47e3b6  contracts/stubs/contract_stubs.h
+39c1d2c9946145b0bd473e9d28ac8725c3f12ba7652f75c64ec79a02c22796a7  contracts/stubs/osal_stub.c
+7aa33f877ebcfd72ae7b7beadfa5be6cf283abb60d3ceebbf2d4f6b9d4d2be3a  contracts/stubs/supervision_if_stub.c
+41a0ae30e44227619f321658b29493bc3b1ad8ede4ea98db85a6806f82f21a15  contracts/wp1/bsp_config.h
+3fd708ba7016800c2cca1c0b06342fee4ada497345093b901278d2da94b7bf78  contracts/wp1/bsp_config_block.h
+aa3f646c05ad09dc31fcd532abb9b9da7e89665c0a7ac9099604ff86f9a79f56  contracts/wp1/bsp_pd2.h
+0ed8d3b1f5b9bc6eff564ecf2ba8f68480455a7d5715c45ed2f99d8683937af8  contracts/wp1/bsp_svc.h
+a3b99ed07f1749c1f56402c7c40e2cc9b380d99a99f0bc743200b1cef19895a6  contracts/wp2/inverter_if.h
+6e2e0512981cc36b5ed0aa95be69e8820501ab81a3c8ffce94dc962ba1e51ac6  contracts/wp2/safety_ctrl.h

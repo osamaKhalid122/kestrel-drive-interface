@@ -1,0 +1,13 @@
+# KDI-1 WP4 CAN build and coverage artifacts (WP2-FR-13)
+out_host/
+build/
+build_*/
+*.o
+*.d
+*.su
+*.gcda
+*.gcno
+*.gcov
+*.elf
+*.map
+compile_commands.json
