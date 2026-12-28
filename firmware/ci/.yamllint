@@ -1,0 +1,7 @@
+# uses: lines carry a 40-char SHA plus tag comment and exceed 80 columns.
+extends: default
+rules:
+  line-length:
+    max: 100
+  comments:
+    min-spaces-from-content: 1
