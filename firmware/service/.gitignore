@@ -1,0 +1,9 @@
+# KDI-1 WP6 build output (WP2-FR-13)
+out_host/
+build/
+build_*/
+*.o
+*.gcda
+*.gcno
+*.gcov
+*.su
