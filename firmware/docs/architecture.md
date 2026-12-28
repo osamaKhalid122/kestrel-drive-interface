@@ -1,4 +1,4 @@
-# Kestrel Drive Interface (KDI-1): firmware architecture (v1.0, ASIL D)
+# Kestrel Drive Interface (KDI-1): firmware architecture (v1.1, ASIL D)
 
 Status: finalized proposal. FreeRTOS at 400 MHz on VOS1 and the ISO 26262 ASIL D target are approved by Osama. The ASIL D decomposition, the RTOS certification choice and the remaining product questions in section 23 still need his decision.
 Target: STM32H723VGT6 on the rev C interface board, with rev D changes planned (OV_FAULT input, switched LV output readback; pins not yet assigned). Inputs are pinmap.md and inverter-interface-facts.md in this folder.
@@ -9,6 +9,7 @@ Anything not confirmed by a source is marked **UNVERIFIED**. Numbers I computed 
 | Rev | Date | Change |
 |---|---|---|
 | v1.0 | 2026-12-28 | KDI-1 architecture v1.0 (consolidates internal drafts v1-v5). FreeRTOS at 400 MHz / VOS1 approved; ISO 26262 ASIL D target. Safety concept, freedom from interference, supervision, VBAT limits and diagnostics, IWDG window and boot handoff, CAN default and silent start, and the lead decisions from the WP2 design reviews are included. Product and inverter references are generic. |
+| v1.1 | 2026-12-28 | Section 23: architecture decisions D1-D10 made by the firmware lead (decomposition target, RTOS wrapper, own self-tests, FTTI 500 ms target, CAN supervisory role, loss-of-source reaction, service-port-only enable with unlock, no v1 bootloader, inverter fault cuts feed, repo layout). Rev D pins PD5 (OV_FAULT_MCU) and PA6 (LV_OUT_SENSE) from the hardware lead. |
 
 ## 1. Role and scope
 The board is the vehicle-side host for one inverter. It:
@@ -529,7 +530,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 | Monitor verdict | Static queue drained by safety_ctrl; older than 150 ms = fail; status as double-buffered read-only snapshot. | Avoids torn reads and cross-region writes under the MPU. | Lead decision, review ED-04, ED-05 |
 | IWDG cadence | Gates checked every 1 ms, refresh at most every 50 ms, window about 25 ms (UNVERIFIED), debug freeze DEBUG only. | Allows the IWDG window; fewer SVC calls. | Lead decision, review ED-12, AC-04 |
 | VBAT interface | WP3 filters; vbat_if {mv, sample_seq, valid}; debounce by sample_seq; stale over 60 ms is a fault. | Separates 50 Hz samples from 1 ms cycles. | Lead decision, review AC-01 |
-| inverter fault | inv_fault_cuts_feed compile-time default true until Osama decides. | Fail-safe default. | Lead decision |
+| inverter fault | inv_fault_cuts_feed = true, fixed for v1 (D9). | Fail-safe. | Lead decision |
 
 ### 22.2 Still unverified
 - inverter CAN bitrate, classic vs FD.
@@ -537,7 +538,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 - EXT_GPIO levels.
 - ENCODER_POWER limit.
 - inverter internal termination.
-- Rev D pin assignments for OV_FAULT_MCU and LV_OUT_SENSE. OV_FAULT active level is now known: active-high.
+- Rev D pins OV_FAULT_MCU = PD5 (EXTI5, rising, active-high) and LV_OUT_SENSE = PA6 (ADC12_INP3, divider 100k/5.1k) per the hardware lead; not yet checked against the schematic.
 - Hardware OV trip/release tolerance, which the provisional VBAT limits depend on.
 - External window watchdog choice (TPS3850-Q1 or TPS3431-Q1), timing and WDI pin.
 - T_shutdown 2000 ms, T_settle 50 ms, T_plaus 100 ms.
@@ -547,24 +548,28 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 - FTTI.
 - VBAT accuracy after calibration.
 
-## 23. Decisions and open questions
-Answered: FreeRTOS at 400 MHz / VOS1 approved; safety target ASIL D.
+## 23. Architecture decisions (v1.1, firmware lead, 2026-12-28)
+Answered earlier: FreeRTOS at 400 MHz / VOS1; safety target ASIL D.
 
-Decisions for Osama:
-1. **ASIL D decomposition.** Recommendation: ASIL B(D) + B(D), with an independent hardware path added in rev D (external window watchdog with its own oscillator that forces LV_EN off). The rev D OV_FAULT path alone covers only overvoltage (section 11.4). **Limitation:** Q2 is a single high-side P-FET, so a D-S short is a single-point fault. A real B(D) + B(D) claim also needs a second independent series switch, diagnostics on both switches, an FMEDA and an ISO 26262 development process (section 10.6). Osama decides whether to pursue that hardware change.
-2. **RTOS certification.** FreeRTOS is not ISO 26262 certified; SAFERTOS is the certified alternative. Keep and qualify FreeRTOS, or use SAFERTOS (section 11.5). Nothing is bought.
-3. **X-CUBE-STL.** It is under NDA with ST. Obtain it, or write and qualify our own CPU, flash and RAM self-tests (section 10.5).
-4. **FTTI.** Not specified. Confirm or replace the proposed budget in section 10.3. Also confirm the provisional VBAT limits (enable 11.5-43.0 V, runtime cut below 11.0 V or above 45.5 V) once the hardware lead confirms the OV tolerance.
-5. Should the board act as the controlling CAN host, repeating commands, or only as a gateway or monitor?
-6. On loss of the upstream command source, should the board send Disable, or rely on the inverter CAN timeout?
-7. Which enable sources are allowed for the LV feed: USB/UART service port, a CAN host, or Ethernet later? Is an unlock needed?
-8. Is a custom bootloader wanted, and over which port?
-9. Should the LV feed be turned off on an inverter fault, or only on a Disable request? Until decided, inv_fault_cuts_feed defaults to true.
-10. Which repo and branch should the firmware live in? None was given.
+All items below are decided by the firmware lead. Nothing here buys anything; items that would cost money are listed as options, not dependencies.
+
+| # | Topic | Decision | Rationale |
+|---|---|---|---|
+| D1 | ASIL D decomposition | Firmware is architected for ASIL B(D) + B(D): element 1 = MCU safety_ctrl path (IWDG, self-tests, LV state machine); element 2 = independent external window watchdog with its own oscillator that forces LV_EN off. WP1 provides a `ext_wdg_if` (WDI toggle from the gated refresh path, optional fault readback) behind REV_D. Requested from the hardware lead: external window watchdog and a second independent series switch with readback. Until both exist in hardware, the safety claim stays "ASIL D architecture, not achieved" (section 10.6). | A single-core MCU cannot reach ASIL D alone; the Q2 D-S short is a single-point fault that only hardware can remove. |
+| D2 | RTOS certification | Keep FreeRTOS (static allocation, MPU port). All kernel calls go through a thin `osal_*` wrapper limited to the services we use, so a later swap to a certified kernel touches one module. Qualification evidence per ISO 26262-8 clause 12 (software component qualification) is planned in WP8. A certified kernel is an option for Osama, not a dependency. | No purchase; keeps the migration cost bounded. |
+| D3 | Startup and runtime self-tests | Own self-tests, no X-CUBE-STL: CPU core register and ALU test, flash CRC with the hardware CRC unit (startup full, runtime incremental), RAM March C at startup and incremental runtime test on safety RAM, clock cross-check of HSE against LSI with a timer, plus the existing program-flow signature and RAM_SM_3 inverse copies. Diagnostic coverage is estimated per element in the FMEDA. | No NDA or licence step; mechanisms are standard ISO 26262-5 Annex D techniques. |
+| D4 | FTTI | Design target FTTI = 500 ms for SG "LV feed must be off when it should be off". Budgets: supervision-to-reset about 368 ms (derived), VBAT reaction about 81 ms (derived), both inside 500 ms. VBAT limits stay provisional until the OV tolerance is confirmed. | No customer FTTI given; 500 ms covers the derived worst cases with margin and is recorded as an assumption to confirm at system level. |
+| D5 | CAN role | The board is a supervisory node, not a motion controller: it sends only Disable (and the enable-state handshake the inverter needs), monitors inverter state and faults, and forwards telemetry. It never sends torque or speed commands. | Smallest command authority; keeps can_inv simple and reviewable. |
+| D6 | Loss of upstream source | On loss of the enabling source (service-port session timeout or, later, CAN host timeout), the board sends Disable and then cuts the LV feed after T_shutdown. It does not rely only on the inverter CAN timeout. | Two independent actions; does not depend on an unverified inverter timeout. |
+| D7 | LV enable sources | v1: service port only (USB CDC or UART3), with an unlock step: `unlock <token>` then `lv on` within 5 s, token held in the CRC-protected config block. CAN and Ethernet cannot enable the feed in v1. Any source can request off. | Least privilege; off is always allowed. |
+| D8 | Bootloader | No custom bootloader in v1. Programming is over SWD only. A signed-image bootloader over USB is a later work package. | Removes a large safety and security surface from v1. |
+| D9 | Inverter fault | `inv_fault_cuts_feed` = true, fixed for v1. | Fail-safe. |
+| D10 | Repo and branches | osamaKhalid122/kestrel-drive-interface, firmware under /firmware, one feature branch per work package, never main. | Matches the repo layout. |
+
+Work package order: WP1 Platform, then WP8 Test/CI (includes review item FR-12: allowlist keyed to symbol or line with fixed-string matching), then WP3, WP4, WP7, WP5, WP6.
 
 For the hardware lead (direct contact):
-1. Rev D pins for OV_FAULT_MCU (EXTI) and LV_OUT_SENSE (ADC). Active level answered: OV_FAULT is active-high.
-2. External window watchdog in rev D: TPS3850-Q1 or TPS3431-Q1 candidates, open-drain fault into the Q5 clamp, one WDI GPIO plus optional fault readback (depends on decision 1). Not verified.
-3. PD3 loopback is not required: PD3 IDR readback only proves the pad is not stuck, and LV_OUT_SENSE is the main plausibility check.
-4. Tolerance of the hardware OV trip (about 46.5 V) and release (about 43.4 V), to confirm the provisional VBAT limits.
-5. Whether a second independent series switch can be added, because a Q2 D-S short is a single-point fault (section 10.6).
+1. Rev D pins: answered (OV_FAULT_MCU PD5/EXTI5, LV_OUT_SENSE PA6/ADC12_INP3); to be checked against the schematic.
+2. External window watchdog in rev D (TPS3850-Q1 or TPS3431-Q1 candidates, not verified), WDI GPIO and fault readback pin (D1).
+3. Second independent series switch with readback (D1, section 10.6).
+4. Tolerance of the hardware OV trip (about 46.5 V) and release (about 43.4 V).
