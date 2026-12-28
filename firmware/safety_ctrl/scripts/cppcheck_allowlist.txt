@@ -1,0 +1,18 @@
+# Explicit cppcheck / MISRA allowlist keyed to docs/deviations.md (WP2-FR-04).
+# Format: <DEV-ID> | <relative-path> | <cppcheck-id>
+# Any cppcheck error, warning, or style finding NOT matching an entry below fails scripts/build_host.sh.
+
+# DEV-001: Public library API & register-level HAL helpers (MISRA Rule 8.7 / staticFunction)
+DEV-001 | src/lv_output.c | staticFunction
+DEV-001 | src/lv_output.c | misra-c2012-8.7
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7
+DEV-001 | src/safety_ctrl_task.c | misra-c2012-8.7
+
+# DEV-003: Target-only MMIO base address integer-to-pointer cast (MISRA Rules 11.4 / 11.6)
+DEV-003 | src/lv_output.c | misra-c2012-11.4
+DEV-003 | src/lv_output.c | misra-c2012-11.6
+
+# DEV-004: Target/FreeRTOS-only and REV_D=1-only macros (MISRA Rule 2.5)
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5
+DEV-004 | src/lv_output_regs.h | misra-c2012-2.5
+DEV-004 | include/revd_if.h | misra-c2012-2.5
