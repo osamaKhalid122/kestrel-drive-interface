@@ -1,0 +1,9 @@
+out_host/
+build/
+*.o
+*.gcno
+*.gcda
+*.gcov
+*.su
+*.map
+*.elf
