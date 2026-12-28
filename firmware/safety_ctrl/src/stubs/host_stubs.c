@@ -1,3 +1,6 @@
+#if defined(SAFETY_CTRL_TEST_HOOKS) && defined(BUILD_PROFILE_RELEASE)
+#error "SAFETY_CTRL_TEST_HOOKS hooks must not be compiled in a RELEASE build"
+#endif
 #include "host_stubs.h"
 #include "lv_output_if.h"
 #include "vbat_if.h"
@@ -37,14 +40,26 @@ void host_stubs_reset(void)
     g_stubs.inv_is_disabled = false;
     g_stubs.inv_fault_active = false;
 
-    g_stubs.revd_available = false;
+    g_stubs.revd_available = true;
     g_stubs.readback_io_ok = true;
     g_stubs.readback_on = false;
     g_stubs.readback_valid = true;
+    g_stubs.vbat_tel_ret = VBAT_TEL_OK;
+    g_stubs.vbat_tel_valid = true;
+    g_stubs.lv_out_mv = 0u;
+    g_stubs.lv_sample_seq = 1u;
+    g_stubs.lv_out_valid = true;
     g_stubs.ov_fault_io_ok = true;
     g_stubs.ov_fault_active = false;
 
     g_stubs.iwdg_refresh_calls = 0u;
+
+    g_stubs.scheduler_started = false;
+    g_stubs.sup_checkin_ret = SUPERVISION_OK;
+    g_stubs.sup_checkin_calls = 0u;
+    g_stubs.sup_last_handle.slot_token = 0u;
+    g_stubs.sup_last_seq = 0u;
+    g_stubs.sup_last_ms = 0u;
 
     /* Reset values of GPIOD per RM0468 §11.4.1-§11.4.7 */
     g_stubs.gpiod_regs.MODER = 0xFFFFFFFFu;
@@ -174,4 +189,40 @@ bool selftest_if_passed(void)
 selftest_result_t selftest_if_runtime_status(void)
 {
     return g_stubs.runtime_selftest;
+}
+
+bool osal_scheduler_started(void)
+{
+    return g_stubs.scheduler_started;
+}
+
+supervision_status_t supervision_checkin_safety(supervision_handle_t handle,
+                                                uint32_t seq,
+                                                uint32_t now_ms)
+{
+    g_stubs.sup_checkin_calls++;
+    g_stubs.sup_last_handle = handle;
+    g_stubs.sup_last_seq = seq;
+    g_stubs.sup_last_ms = now_ms;
+    return g_stubs.sup_checkin_ret;
+}
+
+vbat_tel_status_t vbat_telemetry_get(vbat_telemetry_snapshot_t *out_snap)
+{
+    vbat_tel_status_t ret = g_stubs.vbat_tel_ret;
+    if (out_snap == NULL) {
+        ret = VBAT_TEL_ERR_PARAM;
+    } else if (ret == VBAT_TEL_OK) {
+        out_snap->vbat_median_mv = g_stubs.vbat_mv;
+        out_snap->vbat_ema_mv = g_stubs.vbat_mv;
+        out_snap->vdda_mv = 3300u;
+        out_snap->lv_out_mv = g_stubs.lv_out_mv;
+        out_snap->gain_ppm = VBAT_TEL_GAIN_NOMINAL_PPM;
+        out_snap->sample_seq = g_stubs.lv_sample_seq;
+        out_snap->awd_event_count = 0u;
+        out_snap->valid = g_stubs.vbat_tel_valid;
+        out_snap->calibrated = true;
+        out_snap->lv_out_valid = g_stubs.lv_out_valid;
+    }
+    return ret;
 }

@@ -10,6 +10,7 @@
  * Precondition (ED-11): lv_output_init_safe() runs before scheduler start with IRQs masked. */
 void lv_output_init_safe(void);
 void lv_output_set(bool on);
-bool lv_output_verify_config(bool expected_on); /* UM2331 GPIO_SM_0 (ED-11) */
+bool lv_output_verify_config(bool expected_on);      /* UM2331 GPIO_SM_0 runtime (SVC #0xCA on target) */
+bool lv_output_verify_config_boot(bool expected_on); /* Privileged pre-scheduler boot-only GPIO_SM_0 */
 
 #endif /* LV_OUTPUT_IF_H */

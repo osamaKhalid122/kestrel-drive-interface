@@ -37,7 +37,7 @@ typedef struct {
 } watchdog_eval_t;
 
 void watchdog_gate_init(watchdog_gate_t *wg, uint32_t boot_ms);
-void watchdog_gate_record_monitor(watchdog_gate_t *wg, bool pass, uint32_t now_ms);
+void watchdog_gate_record_verdict(watchdog_gate_t *wg, const supervision_verdict_t *verdict);
 bool watchdog_gate_peek_monitor(watchdog_gate_t *wg,
                                 uint32_t now_ms,
                                 watchdog_monitor_status_t *out);

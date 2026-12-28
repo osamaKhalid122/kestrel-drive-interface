@@ -1,6 +1,9 @@
 #include "lv_output_regs.h"
 #include "lv_output_if.h"
 #include <stddef.h>
+#ifdef SAFETY_CTRL_TARGET_STM32H7
+#include "bsp_svc.h"
+#endif
 
 /* ED-11 / DEV-005: Data Synchronization Barrier on Cortex-M7 target,
  * compiler memory barrier on host. */
@@ -78,26 +81,46 @@ void lv_output_regs_set(lv_gpio_regs_t *regs, bool on)
 }
 
 #ifdef SAFETY_CTRL_TARGET_STM32H7
-/* Target direct-register adapter (DEV-003). WP1 wraps these in the privileged
- * FreeRTOS-MPU SVC gateway (AC-03) and performs the single GPIOD_LCKR lock (ED-21). */
+/* Target adapter (DEV-003 / WP2-L4-02 / WP2-L5-01):
+ * - lv_output_init_safe() and lv_output_verify_config_boot() run privileged before
+ *   vTaskStartScheduler(); WP1 performs the single GPIOD_LCKR lock (ED-21).
+ * - lv_output_set() runs from unprivileged safety_ctrl and routes PD3 writes
+ *   through WP1's privileged SVC gateway (SVC #0xC0, BSP_SVC_ID_LV_OUTPUT_SET, TSR-02).
+ * - lv_output_verify_config() runs from unprivileged safety_ctrl and routes GPIO_SM_0
+ *   read-back through WP1's privileged SVC gateway (SVC #0xCA, BSP_SVC_ID_LV_OUTPUT_VERIFY);
+ *   GPIOD stays strictly privileged-only (architecture.md §11.1). */
 void lv_output_init_safe(void)
 {
     lv_gpio_regs_t *const gpiod = (lv_gpio_regs_t *)LV_GPIOD_BASE_ADDR;
     /* WP2-FR-07 (MISRA Dir 4.7): Return value intentionally discarded here because
      * lv_output_init_safe() has void interface; safety_ctrl_init() immediately calls
-     * lv_output_verify_config(false) and latches non-clearable FAULT_OFF on mismatch. */
+     * lv_output_verify_config_boot(false) and latches non-clearable FAULT_OFF on mismatch. */
     (void)lv_output_regs_init_safe(gpiod);
 }
 
 void lv_output_set(bool on)
 {
-    lv_gpio_regs_t *const gpiod = (lv_gpio_regs_t *)LV_GPIOD_BASE_ADDR;
-    lv_output_regs_set(gpiod, on);
+    /* TSR-02 / WP2-L4-02 (MISRA Dir 4.7): Return status is intentionally discarded
+     * on this void interface; periodic GPIO_SM_0 read-back (lv_output_verify_config)
+     * and Rev D LV plausibility latch a fault if the hardware pin disagrees. */
+    (void)bsp_svc_call(BSP_SVC_ID_LV_OUTPUT_SET, on ? 1u : 0u);
 }
 
 bool lv_output_verify_config(bool expected_on)
 {
+    /* TSR-02 / WP2-L5-01: Privileged SVC #0xCA GPIO_SM_0 read-back (zero direct GPIOD loads). */
+    return (bsp_svc_call(BSP_SVC_ID_LV_OUTPUT_VERIFY, expected_on ? 1u : 0u) == BSP_SVC_OK_TRUE);
+}
+
+bool lv_output_verify_config_boot(bool expected_on)
+{
+    /* Pre-scheduler privileged boot-only GPIO_SM_0 verification (DEV-003). */
     const lv_gpio_regs_t *const gpiod = (const lv_gpio_regs_t *)LV_GPIOD_BASE_ADDR;
     return lv_output_regs_verify_config(gpiod, expected_on);
+}
+#else
+bool lv_output_verify_config_boot(bool expected_on)
+{
+    return lv_output_verify_config(expected_on);
 }
 #endif

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "supervision_if.h"
 
 /* ============================================================================
  * AC-04 / WP2-ED-24: IWDG debug freeze compile-time guard
@@ -32,27 +33,33 @@
 #define SAFETY_CTRL_TASK_PRIORITY       (6u)
 #define SAFETY_CTRL_TASK_STACK_WORDS    (512u)
 #define SAFETY_CTRL_QUEUE_DEPTH         (8u)
-#define SAFETY_CTRL_MON_QUEUE_DEPTH     (4u)
+#define SAFETY_CTRL_MON_QUEUE_DEPTH     SUPERVISION_VERDICT_QUEUE_DEPTH
 
 /* ED-25: Seqlock reader retry bound on RO double-buffered snapshot.
  * If exhausted under extreme preemption, getter returns a defined safe fallback:
  * state = SAFETY_STATE_FAULT_OFF, fault_flags = SAFETY_FAULT_INTERNAL, lv_commanded = false. */
 #define SAFETY_SNAPSHOT_MAX_RETRIES     (4u)
 
-/* VBAT thresholds (mV) — architecture.md v1.0 §9, §10, §12; AC-05: median-of-3, no EMA */
+/* VBAT thresholds (mV) — architecture.md v1.5 §9, §10, §12, §23 D11; AC-05: median-of-3, no EMA */
 #define SAFETY_VBAT_ENABLE_MIN_MV       (11500u)
 #define SAFETY_VBAT_ENABLE_MAX_MV       (43000u)
 #define SAFETY_VBAT_CUT_MIN_MV          (11000u)
-#define SAFETY_VBAT_CUT_MAX_MV          (44000u) /* architecture v1.2 section 9; hardware lead OV analysis (U8 TL431AQDBZRQ1, TI SGLS302G): lowest trip 45.2 V */
+#define SAFETY_VBAT_CUT_MAX_MV          (44000u) /* architecture v1.5 section 9 and D11; hardware lead OV analysis incl. TL431A drift: lowest trip 44.4 V */
 #define SAFETY_VBAT_DEBOUNCE_SAMPLES    (3u)
 #define SAFETY_VBAT_STALE_MS            (60u)
 
 /* State-machine & supervision timings (ms) */
 #define SAFETY_T_BOOT_MS                (5000u)
 #define SAFETY_T_SHUTDOWN_MS            (2000u)
-#define SAFETY_T_SETTLE_MS              (50u)   /* UNVERIFIED — pending hardware characterization */
-#define SAFETY_T_PLAUS_MS               (100u)  /* UNVERIFIED — pending hardware characterization */
-#define SAFETY_T_MONITOR_MAX_AGE_MS     (150u)  /* ED-04: verdict age > 150 ms = fail */
+/* Rev D LV_OUT_SENSE plausibility ratio & timing constants (DEV-007; UNVERIFIED assumptions;
+ * Hardware Lead rev D netlist 64929a6, sheet 1, R60 100k / R61 5.1k / C52 100 nF, gain 0.04853) */
+#define SAFETY_T_LV_OFF_BLANK_MS        (500u)   /* UNVERIFIED — blanking after PD3 LOW */
+#define SAFETY_T_LV_PLAUS_PERSIST_MS    (500u)   /* UNVERIFIED — persistence > 500 ms */
+#define SAFETY_LV_PLAUS_MIN_VBAT_MV     (11000u) /* Evaluate ratio only while VBAT >= 11000 mV */
+#define SAFETY_LV_PLAUS_ON_LV_MUL       (5u)     /* ON iff V_LV * 5 >= V_BAT * 4 */
+#define SAFETY_LV_PLAUS_ON_VBAT_MUL     (4u)
+#define SAFETY_LV_PLAUS_OFF_VBAT_MUL    (1u)     /* OFF iff V_LV * 5 <= V_BAT * 1 */
+#define SAFETY_T_MONITOR_MAX_AGE_MS     SUPERVISION_VERDICT_MAX_AGE_MS /* ED-04 / AC-W1-01: verdict age > 150 ms = fail */
 #define SAFETY_T_STARTUP_GRACE_MS       (150u)  /* ED-03/ED-28: grace strictly < 150 ms in SAFE_OFF only */
 #define SAFETY_IWDG_REFRESH_PERIOD_MS   (50u)   /* ED-12/ED-22: 1 ms gate eval, 50 ms refresh decimation */
 #define SAFETY_T_RUNTIME_SELFTEST_MS    (1000u) /* UNVERIFIED — Lead-accepted named constant (ED-09) */
@@ -65,7 +72,7 @@
 #define SAFETY_CLEAR_FAULT_SOURCES_MASK (0x00000001u) /* SERVICE_PORT only */
 
 /* Lead-accepted defaults */
-#define SAFETY_REQUIRE_UNLOCK_DEFAULT       (false)
+#define SAFETY_REQUIRE_UNLOCK_DEFAULT       (true) /* WP2-FR-18 / architecture v1.5 D7: unlock required by default */
 #define SAFETY_INV_FAULT_CUTS_FEED_DEFAULT  (true)
 
 /* Fault bitmask (uint32_t) */
@@ -80,6 +87,8 @@
 #define SAFETY_FAULT_INV_FAULT          (0x00000080u)
 #define SAFETY_FAULT_SUPERVISION        (0x00000100u)
 #define SAFETY_FAULT_INTERNAL           (0x00000200u)
+#define SAFETY_FAULT_REVD_DIAG_UNAVAILABLE (0x00000400u) /* WP2-FR-19: REV_D diagnostics unavailable */
+#define SAFETY_FAULT_LV_STUCK_ON           (0x00000800u) /* Rev D LV stuck-on after OFF blanking (reset-only) */
 
 typedef enum {
     SAFETY_STATE_SAFE_OFF = 0u,
@@ -116,8 +125,17 @@ typedef enum {
     SAFETY_REFUSE_WRONG_STATE = 6u,
     SAFETY_REFUSE_NON_CLEARABLE_FAULT = 7u,
     SAFETY_REFUSE_CAUSE_STILL_ACTIVE = 8u,
-    SAFETY_REFUSE_MONITOR_NOT_READY = 9u
+    SAFETY_REFUSE_MONITOR_NOT_READY = 9u,
+    SAFETY_REFUSE_OV_ACTIVE = 10u,
+    SAFETY_REFUSE_REVD_DIAG_UNAVAILABLE = 11u
 } safety_refusal_t;
+
+typedef enum {
+    SAFETY_BIND_OK = 0u,
+    SAFETY_BIND_ERR_INVALID_HANDLE = 1u,
+    SAFETY_BIND_ERR_SCHEDULER_STARTED = 2u,
+    SAFETY_BIND_ERR_ALREADY_BOUND = 3u
+} safety_bind_status_t;
 
 typedef struct {
     uint32_t allowed_sources_mask;
@@ -135,6 +153,7 @@ typedef struct {
     uint32_t         sequence;
     uint32_t         last_cycle_ms;
     uint32_t         last_monitor_report_ms;
+    uint32_t         supervision_checkin_fail_count;
     bool             vbat_valid;
     bool             lv_commanded;
     bool             unlocked;
@@ -147,12 +166,18 @@ typedef struct {
 } safety_status_t;
 
 /* Public API (ED-19: safety_ctrl_step() is internal; ED-25: task check-in API removed) */
-void            safety_ctrl_init(const safety_ctrl_cfg_t *cfg);
+void                 safety_ctrl_init(const safety_ctrl_cfg_t *cfg);
+safety_bind_status_t safety_ctrl_bind_supervision_handle(supervision_handle_t handle);
 void            safety_ctrl_task(void *arg);
-bool            safety_ctrl_request(safety_request_t req, safety_source_t src);
-bool            safety_ctrl_clear_fault(safety_source_t src);
-bool            safety_ctrl_set_unlock(bool unlocked, safety_source_t src);
-void            safety_ctrl_monitor_result(bool pass);
+/* Queue push APIs — task-context only (Architecture Invariant AI-1, Lead ask-cuwjaa, arch v1.6):
+ * safety_ctrl is the ONLY task at priority 6; only tasks at priority < 6 may push to the
+ * request or monitor queues — NEVER call from an ISR, timer callback, or SVC handler.
+ * Enforcement (osal_freertos_mpu.c rejecting a second prio >= 6 task + FreeRTOSConfig.h
+ * static assert on timer task priority) is in progress in WP1. */
+bool            safety_ctrl_request(safety_request_t req, safety_source_t src);          /* task-context only (AI-1) */
+bool            safety_ctrl_clear_fault(safety_source_t src);                           /* task-context only (AI-1) */
+bool            safety_ctrl_set_unlock(bool unlocked, safety_source_t src);             /* task-context only (AI-1) */
+bool            safety_ctrl_monitor_verdict(const supervision_verdict_t *verdict);      /* task-context only (AI-1) */
 safety_state_t  safety_ctrl_get_state(void);
 uint32_t        safety_ctrl_sequence(void);
 safety_status_t safety_ctrl_get_status(void);

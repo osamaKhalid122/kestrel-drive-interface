@@ -16,9 +16,9 @@ void watchdog_gate_init(watchdog_gate_t *wg, uint32_t boot_ms)
     }
 }
 
-void watchdog_gate_record_monitor(watchdog_gate_t *wg, bool pass, uint32_t now_ms)
+void watchdog_gate_record_verdict(watchdog_gate_t *wg, const supervision_verdict_t *verdict)
 {
-    if (wg != NULL) {
+    if ((wg != NULL) && (verdict != NULL)) {
         bool grace_exp = false;
         bool fail_latched = false;
         bool ok = true;
@@ -27,15 +27,20 @@ void watchdog_gate_record_monitor(watchdog_gate_t *wg, bool pass, uint32_t now_m
         safety_sm3_read_bool_acc(&wg->monitor_fail_latched, &fail_latched, &ok);
 
         if (ok) {
-            /* WP2-ED-27 & WP2-ED-28: Any false verdict latches fail; grace expiry cannot be undone by late pass */
-            if (!pass) {
+            /* AC-W1-01 / WP2-ED-27 / WP2-ED-28: Canonical PASS iff pass_enc == SUPERVISION_PASS_ENC_TRUE
+             * and failed_safety_mask == 0u; any FAIL or non-canonical pass_enc latches fail. */
+            const bool canonical_pass =
+                (verdict->pass_enc == SUPERVISION_PASS_ENC_TRUE) &&
+                (verdict->failed_safety_mask == SUPERVISION_MASK_NONE);
+
+            if (!canonical_pass) {
                 safety_sm3_write_bool(&wg->monitor_fail_latched, true);
                 fail_latched = true;
             }
             if ((!grace_exp) && (!fail_latched)) {
                 safety_sm3_write_bool(&wg->monitor_reported, true);
                 safety_sm3_write_bool(&wg->monitor_pass, true);
-                safety_sm3_write(&wg->last_monitor_ms, now_ms);
+                safety_sm3_write(&wg->last_monitor_ms, verdict->timestamp_ms);
             } else {
                 safety_sm3_write_bool(&wg->monitor_pass, false);
             }

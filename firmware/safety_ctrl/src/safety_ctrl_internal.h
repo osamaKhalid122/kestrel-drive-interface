@@ -23,6 +23,9 @@ void safety_ctrl_test_corrupt_plaus_sm3(void);
 void safety_ctrl_test_inject_invalid_state(void);
 void safety_ctrl_test_set_snap_seq_odd(bool odd);
 void safety_ctrl_test_set_snap_tear(bool tear);
+void safety_ctrl_test_set_snap_tear_left(uint32_t n);
+void safety_ctrl_test_clear_snap_attempts(void);
+uint32_t safety_ctrl_test_snap_attempts(void);
 #endif
 
 #endif /* SAFETY_CTRL_INTERNAL_H */

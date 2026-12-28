@@ -1,3 +1,6 @@
+#if defined(SAFETY_CTRL_TEST_HOOKS) && defined(BUILD_PROFILE_RELEASE)
+#error "SAFETY_CTRL_TEST_HOOKS hooks must not be compiled in a RELEASE build"
+#endif
 #include "unity.h"
 #include "safety_ctrl.h"
 #include "safety_ctrl_internal.h"
@@ -30,12 +33,32 @@ static void feed_vbat(uint32_t mv, bool valid)
     g_stubs.vbat_valid = valid;
     g_stubs.vbat_io_ok = true;
     g_stubs.vbat_sample_seq++;
+    g_stubs.lv_sample_seq++;
+}
+
+static uint32_t s_verdict_seq = 0u;
+
+static bool send_verdict_at(bool pass, uint32_t ts_ms)
+{
+    supervision_verdict_t v;
+    s_verdict_seq++;
+    v.sequence = s_verdict_seq;
+    v.timestamp_ms = ts_ms;
+    v.pass_enc = pass ? SUPERVISION_PASS_ENC_TRUE : SUPERVISION_PASS_ENC_FALSE;
+    v.failed_safety_mask = pass ? SUPERVISION_MASK_NONE : SUPERVISION_MASK_CAN_INV;
+    v.degraded_qm_mask = SUPERVISION_MASK_NONE;
+    return safety_ctrl_monitor_verdict(&v);
+}
+
+static bool send_verdict(bool pass)
+{
+    return send_verdict_at(pass, g_stubs.now_ms);
 }
 
 static void boot_to_standby(const safety_ctrl_cfg_t *cfg)
 {
     safety_ctrl_init(cfg);
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
 }
@@ -43,6 +66,12 @@ static void boot_to_standby(const safety_ctrl_cfg_t *cfg)
 static void reach_lv_on(const safety_ctrl_cfg_t *cfg)
 {
     boot_to_standby(cfg);
+    if (cfg->require_unlock) {
+        TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+        step_ms(1u);
+    }
+    g_stubs.readback_on = true;
+    g_stubs.lv_out_mv = 24000u;
     TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
     step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ENABLING, safety_ctrl_get_state());
@@ -65,7 +94,7 @@ void tearDown(void)
 static void test_pre_init_calls_ignored(void)
 {
     TEST_ASSERT_FALSE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     safety_ctrl_step();
     TEST_ASSERT_EQUAL_UINT32(0u, g_stubs.iwdg_refresh_calls);
 }
@@ -325,7 +354,7 @@ static void test_startup_grace_ed22_and_ed28_expiry(void)
 
     /* ED-28: Late monitor pass at t0 + 155 ms CANNOT recover to STANDBY or refresh IWDG */
     g_stubs.now_ms = 155u;
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     safety_ctrl_step();
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_EQUAL_UINT32(2u, g_stubs.iwdg_refresh_calls);
@@ -363,8 +392,8 @@ static void test_monitor_ed04_and_ed27(void)
     /* ED-27: Depth-4 queue draining [false, true] in same cycle MUST latch fail */
     host_stubs_reset();
     boot_to_standby(&cfg);
-    safety_ctrl_monitor_result(false);
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(false);
+    (void)send_verdict(true);
     step_ms(50u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION, safety_ctrl_get_status().fault_flags);
@@ -374,12 +403,12 @@ static void test_monitor_ed04_and_ed27(void)
     host_stubs_reset();
     boot_to_standby(&cfg);
     /* Push 4 items at t=1 (fills depth-4 queue), then advance to t=100 and push 5th (dropped!) */
-    safety_ctrl_monitor_result(true);
-    safety_ctrl_monitor_result(true);
-    safety_ctrl_monitor_result(true);
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
+    (void)send_verdict(true);
+    (void)send_verdict(true);
+    (void)send_verdict(true);
     g_stubs.now_ms = 100u;
-    safety_ctrl_monitor_result(true); /* dropped because queue is full */
+    (void)send_verdict(true); /* dropped because queue is full */
     safety_ctrl_step();               /* drains the 4 items from t=1; newest timestamp is t=1 */
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
     TEST_ASSERT_EQUAL_UINT32(1u, g_stubs.iwdg_refresh_calls);
@@ -389,6 +418,47 @@ static void test_monitor_ed04_and_ed27(void)
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION, safety_ctrl_get_status().fault_flags);
     TEST_ASSERT_EQUAL_UINT32(1u, g_stubs.iwdg_refresh_calls);
+
+    /* AC-W1-01: NULL verdict rejected */
+    TEST_ASSERT_FALSE(safety_ctrl_monitor_verdict(NULL));
+
+    /* AC-W1-01: Non-canonical pass_enc latches fail */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    {
+        const supervision_verdict_t v_bad = { 10u, g_stubs.now_ms, 0x12345678u, 0u, 0u };
+        TEST_ASSERT_TRUE(safety_ctrl_monitor_verdict(&v_bad));
+    }
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION, safety_ctrl_get_status().fault_flags);
+
+    /* AC-W1-01: pass_enc == TRUE with non-zero failed_safety_mask latches fail */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    {
+        const supervision_verdict_t v_mask = { 11u, g_stubs.now_ms, SUPERVISION_PASS_ENC_TRUE, SUPERVISION_MASK_CAN_INV, 0u };
+        TEST_ASSERT_TRUE(safety_ctrl_monitor_verdict(&v_mask));
+    }
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION, safety_ctrl_get_status().fault_flags);
+
+    /* AC-W1-01: Wrap-safe freshness across uint32_t rollover (ts=0xFFFFFFF0u -> 0x86u fresh, 0x87u stale) */
+    host_stubs_reset();
+    g_stubs.now_ms = 0xFFFFFFF0u;
+    safety_ctrl_init(&cfg);
+    TEST_ASSERT_TRUE(send_verdict_at(true, 0xFFFFFFF0u));
+    g_stubs.now_ms = 0xFFFFFFF1u;
+    safety_ctrl_step();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.now_ms = 0x00000086u; /* (uint32_t)(0x86 - 0xFFFFFFF0) == 150u -> FRESH */
+    safety_ctrl_step();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.now_ms = 0x00000087u; /* (uint32_t)(0x87 - 0xFFFFFFF0) == 151u -> STALE */
+    safety_ctrl_step();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION, safety_ctrl_get_status().fault_flags);
 }
 
 /* 7. Startup self-test fail & 3-state runtime self-test (ED-09: PASS / PENDING timeout / FAIL) */
@@ -412,7 +482,7 @@ static void test_selftest_startup_and_runtime(void)
     g_stubs.runtime_selftest = SELFTEST_PENDING;
     step_ms(10u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     step_ms(100u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
     g_stubs.runtime_selftest = SELFTEST_PASS;
@@ -425,7 +495,7 @@ static void test_selftest_startup_and_runtime(void)
     {
         uint32_t k = 0u;
         for (k = 0u; k < 10u; k++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             step_ms(100u);
         }
     }
@@ -444,8 +514,9 @@ static void test_selftest_startup_and_runtime(void)
 /* 8. Enable guards (incl. WP2-FR-09 stale VBAT seq in STANDBY), unlock/lock (ED-18), & ED-08 precedence */
 static void test_enable_guards_unlock_and_ed08_precedence(void)
 {
-    safety_ctrl_cfg_t cfg = default_cfg();
-    cfg.require_unlock = true;
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    TEST_ASSERT_TRUE(SAFETY_REQUIRE_UNLOCK_DEFAULT);
+    TEST_ASSERT_TRUE(cfg.require_unlock);
     boot_to_standby(&cfg);
 
     /* Disallowed source on ENABLE & UNLOCK */
@@ -483,7 +554,7 @@ static void test_enable_guards_unlock_and_ed08_precedence(void)
 
     /* Fresh VBAT sample clears staleness in STANDBY */
     feed_vbat(24000u, true);
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     step_ms(1u);
 
     /* VBAT invalid & out-of-range enable window refusals (11.5 - 43.0 V) */
@@ -534,6 +605,10 @@ static void test_lifecycle_enabling_on_shutdown(void)
 
     /* LV_ENABLING -> DISABLE -> STANDBY_LV_OFF */
     boot_to_standby(&cfg);
+    TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    g_stubs.readback_on = true;
+    g_stubs.lv_out_mv = 24000u;
     TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
     step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ENABLING, safety_ctrl_get_state());
@@ -559,7 +634,7 @@ static void test_lifecycle_enabling_on_shutdown(void)
     {
         uint32_t t = 0u;
         for (t = 0u; t < 100u; t++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             feed_vbat(24000u, true);
             step_ms(50u);
         }
@@ -613,7 +688,7 @@ static void test_lifecycle_enabling_on_shutdown(void)
     {
         uint32_t t = 0u;
         for (t = 0u; t < 40u; t++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             feed_vbat(24000u, true);
             step_ms(50u);
         }
@@ -628,7 +703,14 @@ static void test_vbat_debounce_and_stale(void)
     const safety_ctrl_cfg_t cfg = default_cfg();
     reach_lv_on(&cfg);
 
-    /* 2 UV new samples + 1 in-range sample resets debounce */
+    /* WP2-FR-15: 11000 mV for 3 consecutive new sample_seq values MUST stay LV_ON */
+    feed_vbat(11000u, true); step_ms(20u);
+    feed_vbat(11000u, true); step_ms(20u);
+    feed_vbat(11000u, true); step_ms(20u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    TEST_ASSERT_TRUE(safety_ctrl_get_status().lv_commanded);
+
+    /* 2 UV new samples (10999 mV) + 1 in-range sample resets debounce */
     feed_vbat(10999u, true);
     step_ms(20u);
     feed_vbat(10999u, true);
@@ -645,7 +727,7 @@ static void test_vbat_debounce_and_stale(void)
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
 
     /* 2nd and 3rd NEW UV samples -> VBAT_UNDERVOLT cut */
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     feed_vbat(10999u, true);
     step_ms(20u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
@@ -676,7 +758,7 @@ static void test_vbat_debounce_and_stale(void)
     TEST_ASSERT_TRUE(safety_ctrl_get_status().lv_commanded);
 
     /* WP2.1 OV boundary: 44001 mV MUST NOT trip after 2 new sample_seq values; MUST trip on 3rd */
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     feed_vbat(44001u, true); step_ms(20u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
     feed_vbat(44001u, true); step_ms(20u);
@@ -736,7 +818,7 @@ static void test_inv_fault_fault_off_matrix_and_gpio_sm0(void)
 
     /* Periodic GPIO_SM_0 mismatch at 100 ms -> SAFETY_FAULT_INTERNAL */
     g_stubs.lv_verify_force_fail = true;
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     step_ms(100u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_BITS(SAFETY_FAULT_INTERNAL, SAFETY_FAULT_INTERNAL, safety_ctrl_get_status().fault_flags);
@@ -843,7 +925,7 @@ static void test_direct_module_null_and_boundaries(void)
     lv_sm_outputs_t out = {0};
 
     watchdog_gate_init(NULL, 0u);
-    watchdog_gate_record_monitor(NULL, true, 0u);
+    watchdog_gate_record_verdict(NULL, NULL);
     watchdog_gate_mark_refreshed(NULL, 0u);
     TEST_ASSERT_FALSE(watchdog_gate_peek_monitor(NULL, 0u, &mst));
     TEST_ASSERT_FALSE(watchdog_gate_peek_monitor(&wg, 0u, NULL));
@@ -856,7 +938,7 @@ static void test_direct_module_null_and_boundaries(void)
     TEST_ASSERT_FALSE(ev.gate_ok);
 
     /* WP2-FR-09: Defense-in-depth pass == false with reported == true && !fail_latched -> gate_ok = false */
-    watchdog_gate_record_monitor(&wg, true, 10u);
+    { const supervision_verdict_t v_ok = { 1u, 10u, SUPERVISION_PASS_ENC_TRUE, 0u, 0u }; watchdog_gate_record_verdict(&wg, &v_ok); watchdog_gate_record_verdict(&wg, NULL); }
     safety_sm3_write_bool(&wg.monitor_pass, false);
     TEST_ASSERT_TRUE(watchdog_gate_peek_monitor(&wg, 20u, &mst));
     TEST_ASSERT_FALSE(mst.fresh_pass);
@@ -919,12 +1001,16 @@ static void test_tick_wraparound_all_timers(void)
     host_stubs_reset();
     g_stubs.now_ms = 0xFFFFFFF0u;
     boot_to_standby(&cfg);
+    TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    g_stubs.readback_on = true;
+    g_stubs.lv_out_mv = 24000u;
     TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
     step_ms(1u);
     {
         uint32_t k = 0u;
         for (k = 0u; k < 100u; k++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             feed_vbat(24000u, true);
             step_ms(50u);
         }
@@ -941,7 +1027,7 @@ static void test_tick_wraparound_all_timers(void)
     {
         uint32_t k = 0u;
         for (k = 0u; k < 40u; k++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             feed_vbat(24000u, true);
             step_ms(50u);
         }
@@ -958,7 +1044,7 @@ static void test_tick_wraparound_all_timers(void)
     {
         uint32_t k = 0u;
         for (k = 0u; k < 10u; k++) {
-            safety_ctrl_monitor_result(true);
+            (void)send_verdict(true);
             step_ms(100u);
         }
     }
@@ -969,29 +1055,63 @@ static void test_tick_wraparound_all_timers(void)
     g_stubs.now_ms = 0xFFFFFFF0u;
     boot_to_standby(&cfg);
     g_stubs.lv_verify_force_fail = true;
-    safety_ctrl_monitor_result(true);
+    (void)send_verdict(true);
     step_ms(100u); /* crosses 0xFFFFFFFF -> 0x00000055 */
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_BITS(SAFETY_FAULT_INTERNAL, SAFETY_FAULT_INTERNAL, safety_ctrl_get_status().fault_flags);
 
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
-    /* (G) Rev D T_settle (50 ms) + T_plaus (100 ms) across wrap */
+    /* (G) Rev D ON persistence (> 500 ms) & OFF blanking (499/500/501 ms) across 0xFFFFFFFF wrap */
     host_stubs_reset();
-    g_stubs.now_ms = 0xFFFFFFF0u;
-    g_stubs.revd_available = true;
-    g_stubs.readback_on = false;
+    g_stubs.now_ms = 0xFFFFFF00u;
     reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 0u; /* OFF while commanded ON */
     feed_vbat(24000u, true);
-    step_ms(50u); /* past 50 ms settle -> mismatch starts across wrap */
-    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
-    safety_ctrl_monitor_result(true);
-    feed_vbat(24000u, true);
-    step_ms(50u);
-    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
-    feed_vbat(24000u, true);
-    step_ms(50u); /* >= 100 ms mismatch -> LV_PLAUSIBILITY fault */
-    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
-    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY, safety_ctrl_get_status().fault_flags);
+    step_ms(1u); /* t0 of persistence */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 10u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(24000u, true);
+            step_ms(50u); /* total 500 ms across 0xFFFFFFFF wrap */
+        }
+        /* At exactly 500 ms persistence -> still LV_ON (fault requires > 500 ms) */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+        feed_vbat(24000u, true);
+        step_ms(1u); /* 501 ms -> LV_PLAUSIBILITY fault */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+        TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                         safety_ctrl_get_status().fault_flags);
+    }
+
+    /* OFF blanking 499 / 500 / 501 ms across 0xFFFFFFFF wrap */
+    host_stubs_reset();
+    g_stubs.now_ms = 0xFFFFFF00u;
+    reach_lv_on(&cfg);
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_DISABLE, SAFETY_SRC_SERVICE_PORT));
+    g_stubs.inv_is_disabled = true;
+    step_ms(1u); /* enters SHUTDOWN */
+    step_ms(1u); /* completes SHUTDOWN -> STANDBY_LV_OFF, t_off recorded */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.lv_out_mv = 24000u; /* stuck-on while commanded OFF */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 9u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(24000u, true);
+            step_ms(50u); /* 450 ms */
+        }
+        (void)send_verdict(true);
+        feed_vbat(24000u, true);
+        step_ms(49u); /* 499 ms -> still blanked */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+        step_ms(1u);  /* 500 ms -> still blanked */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+        step_ms(1u);  /* 501 ms -> immediate LV_STUCK_ON */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+        TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                         safety_ctrl_get_status().fault_flags);
+    }
 #endif
 }
 
@@ -999,6 +1119,7 @@ static void test_tick_wraparound_all_timers(void)
 static void test_matrix_completeness_and_deep_faults(void)
 {
     safety_ctrl_cfg_t cfg = default_cfg();
+    cfg.require_unlock = false; /* Exercise require_unlock=false branch for 100% MCDC */
 
     /* Invalid source on ENABLE, vbat_io_ok=false on ENABLE, CLEAR_FAULT in STANDBY */
     boot_to_standby(&cfg);
@@ -1025,6 +1146,8 @@ static void test_matrix_completeness_and_deep_faults(void)
     /* CLEAR_FAULT in LV_ENABLING & LV_ON & SHUTDOWN + valid DISABLE in SHUTDOWN + T11 VBAT invalid override */
     host_stubs_reset();
     boot_to_standby(&cfg);
+    g_stubs.readback_on = true;
+    g_stubs.lv_out_mv = 24000u;
     TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
     step_ms(1u);
     TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
@@ -1170,7 +1293,7 @@ static void test_matrix_completeness_and_deep_faults(void)
         watchdog_gate_eval(&wg, &pf, 150u, SAFETY_STATE_SAFE_OFF, true, &ev);
         TEST_ASSERT_FALSE(ev.gate_ok);
         wg.grace_expired.inv ^= 1u;
-        watchdog_gate_record_monitor(&wg, true, 10u);
+        { const supervision_verdict_t v_ok = { 1u, 10u, SUPERVISION_PASS_ENC_TRUE, 0u, 0u }; watchdog_gate_record_verdict(&wg, &v_ok); watchdog_gate_record_verdict(&wg, NULL); }
 
         (void)lv_sm_init(&sm, &cfg, 0u);
         sm.state_sm3.inv ^= 1u;
@@ -1183,7 +1306,7 @@ static void test_matrix_completeness_and_deep_faults(void)
 }
 
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
-/* 16. Rev D diagnostics: OV_FAULT active/io_err, plausibility settle + 100 ms debounce */
+/* 16. Rev D diagnostics: FR-17 OV refusal, FR-19 revd_available never a bypass, plausibility settle + 100 ms debounce */
 static void test_revd_ov_fault_and_plausibility(void)
 {
     const safety_ctrl_cfg_t cfg = default_cfg();
@@ -1198,73 +1321,715 @@ static void test_revd_ov_fault_and_plausibility(void)
     TEST_ASSERT_EQUAL_UINT32(1051u, REVD_LV_SENSE_GAIN_DEN);
     TEST_ASSERT_EQUAL_UINT32(1621u, REVD_LV_SENSE_SAMPLE_CYCLES_X2);
 
-    /* revd_available = false -> diagnostics bypassed cleanly */
+    /* WP2-FR-19(1): revd_available == false in STANDBY_LV_OFF refuses ENABLE without latching */
     g_stubs.revd_available = false;
-    reach_lv_on(&cfg);
+    boot_to_standby(&cfg);
+    TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_REVD_DIAG_UNAVAILABLE, safety_ctrl_get_status().last_refusal);
+    TEST_ASSERT_EQUAL_HEX32(SAFETY_FAULT_NONE, safety_ctrl_get_status().fault_flags);
     TEST_ASSERT_FALSE(safety_ctrl_get_status().revd_available);
 
-    /* OV_FAULT active -> immediate FAULT_OFF */
+    /* WP2-FR-19(2a): revd_available goes false during LV_ENABLING -> latches FAULT_OFF */
     host_stubs_reset();
-    g_stubs.revd_available = true;
-    g_stubs.readback_on = false;
     boot_to_standby(&cfg);
-    TEST_ASSERT_TRUE(safety_ctrl_get_status().revd_available);
+    TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ENABLING, safety_ctrl_get_state());
+    g_stubs.revd_available = false;
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_REVD_DIAG_UNAVAILABLE, SAFETY_FAULT_REVD_DIAG_UNAVAILABLE,
+                     safety_ctrl_get_status().fault_flags);
+    /* CLEAR_FAULT refused while revd_available is still false, accepted once restored */
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_CAUSE_STILL_ACTIVE, safety_ctrl_get_status().last_refusal);
+    g_stubs.revd_available = true;
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+
+    /* WP2-FR-19(2b): revd_available goes false during LV_ON -> latches FAULT_OFF */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.revd_available = false;
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_REVD_DIAG_UNAVAILABLE, SAFETY_FAULT_REVD_DIAG_UNAVAILABLE,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* WP2-FR-17(a): Explicit lv on while ov_fault_active or !ov_fault_io_ok is REFUSED at request (stays STANDBY) */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    TEST_ASSERT_TRUE(safety_ctrl_set_unlock(true, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    g_stubs.ov_fault_active = true;
+    step_ms(1u); /* tick alone must NOT fault */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_OV_ACTIVE, safety_ctrl_get_status().last_refusal);
+
+    g_stubs.ov_fault_active = false;
+    g_stubs.ov_fault_io_ok = false;
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_OV_ACTIVE, safety_ctrl_get_status().last_refusal);
+
+    /* WP2-FR-17(b): OV fault while LV_ON -> FAULT_OFF; CLEAR_FAULT refused while OV active or revd unavail */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
     g_stubs.ov_fault_active = true;
     step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
     TEST_ASSERT_BITS(SAFETY_FAULT_OV_HW, SAFETY_FAULT_OV_HW, safety_ctrl_get_status().fault_flags);
-
-    /* OV_FAULT I/O error -> FAULT_OFF */
-    host_stubs_reset();
-    g_stubs.revd_available = true;
-    g_stubs.readback_on = false;
-    boot_to_standby(&cfg);
-    g_stubs.ov_fault_io_ok = false;
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
     step_ms(1u);
-    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
-    TEST_ASSERT_BITS(SAFETY_FAULT_OV_HW, SAFETY_FAULT_OV_HW, safety_ctrl_get_status().fault_flags);
-
-    /* Plausibility: ignored during 50 ms settle, mismatch clears if resolved, faults at >= 100 ms */
-    host_stubs_reset();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_CAUSE_STILL_ACTIVE, safety_ctrl_get_status().last_refusal);
+    /* Also cover revd_available == false while OV_HW is latched */
+    g_stubs.ov_fault_active = false;
+    g_stubs.revd_available = false;
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_CAUSE_STILL_ACTIVE, safety_ctrl_get_status().last_refusal);
+    /* Restore & clear to STANDBY, then comparator trips again -> lv on MUST be refused */
     g_stubs.revd_available = true;
-    g_stubs.readback_on = false;
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.ov_fault_active = true;
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_OV_ACTIVE, safety_ctrl_get_status().last_refusal);
+
+    /* Ratio ON edge (+/-1 mV at VBAT=20000 mV): 16000 mV ON, 15999 mV INDETERMINATE -> fault at 501 ms */
+    host_stubs_reset();
     reach_lv_on(&cfg);
-    step_ms(30u);
-    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
-    feed_vbat(24000u, true);
-    step_ms(25u);
+    g_stubs.lv_out_mv = 16000u; /* 16000*5 = 80000 >= 20000*4 = 80000 -> ON */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 12u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(20000u, true);
+            step_ms(50u); /* 600 ms > 500 ms -> stays LV_ON */
+        }
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    }
+    g_stubs.lv_out_mv = 15999u; /* 15999*5 = 79995 < 80000 -> INDETERMINATE */
+    feed_vbat(20000u, true);
+    step_ms(1u); /* t0 of persistence */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 10u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(20000u, true);
+            step_ms(50u); /* 500 ms exact -> still LV_ON */
+        }
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+        step_ms(1u); /* 501 ms -> FAULT_OFF + LV_PLAUSIBILITY */
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+        TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+        TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                         safety_ctrl_get_status().fault_flags);
+    }
+
+    /* Ratio OFF edge (+/-1 mV at VBAT=20000 mV) + blanking 499/500/501 ms + reset-only LV_STUCK_ON */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 4000u; /* 4000*5 = 20000 <= 20000 -> OFF */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 12u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(20000u, true);
+            step_ms(50u); /* 600 ms past blanking -> stays STANDBY_LV_OFF */
+        }
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    }
+    /* Now 4001 mV (4001*5 = 20005 > 20000) after blanking -> immediate LV_STUCK_ON (reset-only) */
+    g_stubs.lv_out_mv = 4001u;
+    feed_vbat(20000u, true);
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_NON_CLEARABLE_FAULT, safety_ctrl_get_status().last_refusal);
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_FAULT_LATCHED, safety_ctrl_get_status().last_refusal);
+
+    /* WP2-FR-23: Valid samples with VBAT=10999 mV & lv_out=0 in STANDBY_LV_OFF for 2 s -> NO 0x800 latch */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 0u;
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 40u; k++) {
+            (void)send_verdict(true);
+            feed_vbat(10999u, true);
+            step_ms(50u); /* 2000 ms total (> 500 ms blanking + 500 ms persistence) */
+        }
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+        TEST_ASSERT_EQUAL_HEX32(SAFETY_FAULT_NONE, safety_ctrl_get_status().fault_flags);
+    }
+
+    /* Stale LV sample (> 60 ms frozen lv_sample_seq) & invalid/IO-fail telemetry -> INDETERMINATE -> fault at 501 ms */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 24000u;
+    g_stubs.lv_out_valid = false;
+    step_ms(1u);
+    g_stubs.lv_out_valid = true;
+    g_stubs.vbat_tel_valid = false; /* snapshot valid=false with lv_out_valid=true -> INDETERMINATE */
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state()); /* held, not faulted yet */
+    g_stubs.vbat_tel_valid = true;
+    g_stubs.vbat_tel_ret = VBAT_TEL_ERR_NOT_READY;
+    step_ms(1u);
+    g_stubs.vbat_tel_ret = VBAT_TEL_OK;
+    /* Freeze lv_sample_seq while advancing vbat_sample_seq -> lv_fresh becomes false after 60 ms */
+    {
+        uint32_t k = 0u;
+        for (k = 0u; k < 13u; k++) {
+            (void)send_verdict(true);
+            g_stubs.vbat_mv = 24000u;
+            g_stubs.vbat_valid = true;
+            g_stubs.vbat_sample_seq++;
+            /* lv_sample_seq intentionally NOT incremented */
+            step_ms(50u);
+        }
+        TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+        TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                         safety_ctrl_get_status().fault_flags);
+    }
+
+    /* RAM_SM_3 corruption on plaus_start_ms_sm3 in STANDBY_LV_OFF -> SAFETY_FAULT_INTERNAL */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    safety_ctrl_test_corrupt_plaus_sm3();
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_INTERNAL, SAFETY_FAULT_INTERNAL, safety_ctrl_get_status().fault_flags);
+}
+
+/* 18. Rev D LV_OUT_SENSE plausibility ratio rule (ask-exd4nw, DEV-007) — explicit boundary matrix */
+static void test_revd_lv_ratio_plausibility(void)
+{
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    uint32_t k = 0u;
+    uint32_t t_off = 0u;
+
+    /* 1. ON edge: V_LV*5 == V_BAT*4 (16000 mV @ 20000 mV) stays LV_ON; -1 mV (15999 mV) faults at 501 ms */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 16000u; /* 16000 * 5 = 80000 >= 20000 * 4 = 80000 -> ON */
+    for (k = 0u; k < 12u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u);
+    }
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
 
-    /* Hit readback_io_ok=false and readback_valid=false mismatch conditions */
-    g_stubs.readback_on = true;
-    g_stubs.readback_io_ok = false;
-    step_ms(10u);
-    g_stubs.readback_io_ok = true;
-    g_stubs.readback_valid = false;
-    step_ms(10u);
-    g_stubs.readback_valid = true;
-
-    /* Resolve mismatch -> resets plausibility timer */
-    g_stubs.readback_on = true;
-    step_ms(20u);
+    g_stubs.lv_out_mv = 15999u; /* 15999 * 5 = 79995 < 80000 -> INDETERMINATE */
+    feed_vbat(20000u, true);
+    step_ms(1u); /* persistence t0 */
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* 500 ms exact */
+    }
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    step_ms(1u); /* 501 ms -> FAULT_OFF, PD3 LOW */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
 
-    /* Sustained mismatch for >= 100 ms -> LV_PLAUSIBILITY fault */
-    g_stubs.readback_on = false;
-    safety_ctrl_monitor_result(true);
+    /* 2. Indeterminate hold + recovery before 501 ms, and commanded-ON OFF persistence at 500/501 ms */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 16000u;
+    feed_vbat(20000u, true);
+    step_ms(1u);
+    g_stubs.lv_out_mv = 10000u; /* mid-band INDETERMINATE: 4000 < 10000 < 16000 */
+    for (k = 0u; k < 8u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* 400 ms <= 500 ms: holds last state, stays LV_ON */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    g_stubs.lv_out_mv = 16000u; /* ON again: resets persistence timer */
+    feed_vbat(20000u, true);
+    step_ms(1u);
+    g_stubs.lv_out_mv = 4000u; /* OFF while commanded ON */
+    feed_vbat(20000u, true);
+    step_ms(1u); /* persistence t0 */
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* 500 ms exact */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    step_ms(1u); /* 501 ms -> FAULT_OFF, PD3 LOW */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 3. OFF edge: V_LV*5 == V_BAT (4000 mV @ 20000 mV) OK; +1 mV (4001 mV) -> immediate LV_STUCK_ON */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 4000u; /* 4000 * 5 = 20000 <= 20000 -> OFF */
+    for (k = 0u; k < 12u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* 600 ms past blanking */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.lv_out_mv = 4001u; /* 4001 * 5 = 20005 > 20000 -> stuck-on */
+    feed_vbat(20000u, true);
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 4. OFF blanking at 499 / 500 / 501 ms (SAFETY_T_LV_OFF_BLANK_MS) + latch blocking ENABLE until reset */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 20000u;
+    g_stubs.inv_is_disabled = true;
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_DISABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u); /* LV_ON -> SHUTDOWN */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_SHUTDOWN, safety_ctrl_get_state());
+    feed_vbat(20000u, true);
+    step_ms(1u); /* SHUTDOWN -> STANDBY_LV_OFF; PD3 goes LOW at t_off */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    t_off = g_stubs.now_ms;
+    /* Keep V_LV = 20000 mV (stuck-on) through 499 ms and 500 ms */
+    for (k = 0u; k < 9u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* +450 ms */
+    }
+    (void)send_verdict(true);
+    feed_vbat(20000u, true);
+    step_ms(49u); /* +499 ms: blanked */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS - 1u, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    feed_vbat(20000u, true);
+    step_ms(1u); /* +500 ms: still blanked */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    feed_vbat(20000u, true);
+    step_ms(1u); /* +501 ms: past blanking -> immediate LV_STUCK_ON */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS + 1u, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
+    /* Reset-only latch blocks CLEAR_FAULT and ENABLE until reset */
+    g_stubs.lv_out_mv = 0u;
+    feed_vbat(20000u, true);
+    TEST_ASSERT_TRUE(safety_ctrl_clear_fault(SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_NON_CLEARABLE_FAULT, safety_ctrl_get_status().last_refusal);
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_REFUSE_FAULT_LATCHED, safety_ctrl_get_status().last_refusal);
+
+    /* 5. Indeterminate persistence after blanking (500/501 ms -> LV_STUCK_ON) */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 0u;
+    for (k = 0u; k < 12u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* past 500 ms blanking */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    g_stubs.vbat_tel_valid = false; /* !valid -> INDETERMINATE */
+    feed_vbat(20000u, true);
+    step_ms(1u); /* persistence t0 */
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* 500 ms exact */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    step_ms(1u); /* 501 ms -> LV_STUCK_ON */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 6. WP2-FR-23 low-VBAT gate: valid 10999 mV / 0 mV in STANDBY_LV_OFF for 2 s -> NO 0x800;
+     *    11000 mV boundary evaluated (2200 mV OK, 2201 mV -> immediate 0x800) */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 0u;
+    for (k = 0u; k < 40u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(10999u, true);
+        step_ms(50u); /* 2000 ms (2 s) with valid samples below 11000 mV */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_HEX32(SAFETY_FAULT_NONE, safety_ctrl_get_status().fault_flags);
+
+    /* Confirm 11000 mV boundary IS evaluated as OFF when V_LV = 2200 mV (2200*5 == 11000) */
+    g_stubs.lv_out_mv = 2200u;
+    for (k = 0u; k < 12u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(11000u, true);
+        step_ms(50u);
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+
+    /* Confirm gate IS active at exact 11000 mV: 2201*5 = 11005 > 11000 -> immediate LV_STUCK_ON */
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    g_stubs.lv_out_mv = 2200u;
+    for (k = 0u; k < 12u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(11000u, true);
+        step_ms(50u);
+    }
+    g_stubs.lv_out_mv = 2201u;
+    feed_vbat(11000u, true);
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 7a. Telemetry not OK -> INDETERMINATE (500 ms OK, 501 ms FAULT_OFF) */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.vbat_tel_ret = VBAT_TEL_ERR_NOT_READY;
     feed_vbat(24000u, true);
     step_ms(1u);
-    feed_vbat(24000u, true);
-    step_ms(50u);
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(24000u, true);
+        step_ms(50u);
+    }
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
-    feed_vbat(24000u, true);
-    step_ms(50u);
+    step_ms(1u);
     TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
-    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY, safety_ctrl_get_status().fault_flags);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 7b. Telemetry !valid -> INDETERMINATE (500 ms OK, 501 ms FAULT_OFF) */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.vbat_tel_valid = false;
+    g_stubs.lv_out_valid = true;
+    feed_vbat(24000u, true);
+    step_ms(1u);
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(24000u, true);
+        step_ms(50u);
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 7c. Telemetry !lv_out_valid -> INDETERMINATE (500 ms OK, 501 ms FAULT_OFF) */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.vbat_tel_valid = true;
+    g_stubs.lv_out_valid = false;
+    feed_vbat(24000u, true);
+    step_ms(1u);
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(24000u, true);
+        step_ms(50u);
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 7d. Stale telemetry sample_seq (> 60 ms frozen) -> INDETERMINATE (500 ms OK, 501 ms FAULT_OFF) */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 24000u;
+    (void)send_verdict(true);
+    g_stubs.vbat_sample_seq++;
+    step_ms(60u); /* 60 ms exact: still fresh */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    (void)send_verdict(true);
+    g_stubs.vbat_sample_seq++;
+    step_ms(1u); /* 61 ms: stale -> INDETERMINATE persistence t0 */
+    for (k = 0u; k < 10u; k++) {
+        (void)send_verdict(true);
+        g_stubs.vbat_sample_seq++;
+        step_ms(50u); /* 500 ms exact */
+    }
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_LV_ON, safety_ctrl_get_state());
+    g_stubs.vbat_sample_seq++;
+    step_ms(1u); /* 501 ms -> FAULT_OFF */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_PLAUSIBILITY, SAFETY_FAULT_LV_PLAUSIBILITY,
+                     safety_ctrl_get_status().fault_flags);
+
+    /* 8. t_off wrap across 0xFFFFFFFF: blanked at 499/500 ms, trips LV_STUCK_ON at 501 ms */
+    host_stubs_reset();
+    g_stubs.now_ms = 0xFFFFFF00u;
+    reach_lv_on(&cfg);
+    g_stubs.lv_out_mv = 20000u;
+    g_stubs.inv_is_disabled = true;
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_DISABLE, SAFETY_SRC_SERVICE_PORT));
+    step_ms(1u);
+    feed_vbat(20000u, true);
+    step_ms(1u); /* SHUTDOWN -> STANDBY_LV_OFF before 0xFFFFFFFF wrap */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    t_off = g_stubs.now_ms;
+    TEST_ASSERT_TRUE(t_off > 0xFFFFFE00u);
+    for (k = 0u; k < 9u; k++) {
+        (void)send_verdict(true);
+        feed_vbat(20000u, true);
+        step_ms(50u); /* wraps across 0xFFFFFFFF -> 0x00000000 */
+    }
+    TEST_ASSERT_TRUE(g_stubs.now_ms < 0x00001000u);
+    (void)send_verdict(true);
+    feed_vbat(20000u, true);
+    step_ms(49u); /* +499 ms post-wrap */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS - 1u, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    feed_vbat(20000u, true);
+    step_ms(1u); /* +500 ms post-wrap */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    feed_vbat(20000u, true);
+    step_ms(1u); /* +501 ms post-wrap -> LV_STUCK_ON */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_T_LV_OFF_BLANK_MS + 1u, (uint32_t)(g_stubs.now_ms - t_off));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(g_stubs.lv_output_state);
+    TEST_ASSERT_BITS(SAFETY_FAULT_LV_STUCK_ON, SAFETY_FAULT_LV_STUCK_ON,
+                     safety_ctrl_get_status().fault_flags);
 }
 #endif
 
+/* 17. Supervision one-time handle bind & per-cycle supervision_checkin_safety() */
+static void test_supervision_bind_and_checkin(void)
+{
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    const supervision_handle_t invalid_h = { 0u };
+    const supervision_handle_t valid_h = { 0x5A5AA5A5u };
+    const supervision_handle_t other_h = { 0x11223344u };
+    uint32_t seq1 = 0u;
+
+    safety_ctrl_init(&cfg);
+
+    /* Reject zero/invalid handle */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_BIND_ERR_INVALID_HANDLE,
+                             safety_ctrl_bind_supervision_handle(invalid_h));
+
+    /* Reject bind after scheduler started */
+    g_stubs.scheduler_started = true;
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_BIND_ERR_SCHEDULER_STARTED,
+                             safety_ctrl_bind_supervision_handle(valid_h));
+    g_stubs.scheduler_started = false;
+
+    /* Unbound cycle: no check-in call, fail counter increments, LV SM unaffected */
+    (void)send_verdict(true);
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(0u, g_stubs.sup_checkin_calls);
+    TEST_ASSERT_EQUAL_UINT32(1u, safety_ctrl_get_status().supervision_checkin_fail_count);
+
+    /* Bind once pre-scheduler -> OK; second bind -> ALREADY_BOUND */
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_BIND_OK,
+                             safety_ctrl_bind_supervision_handle(valid_h));
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_BIND_ERR_ALREADY_BOUND,
+                             safety_ctrl_bind_supervision_handle(other_h));
+
+    /* Bound cycle: calls supervision_checkin_safety with monotonic seq & now_ms */
+    g_stubs.scheduler_started = true;
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(1u, g_stubs.sup_checkin_calls);
+    TEST_ASSERT_EQUAL_HEX32(valid_h.slot_token, g_stubs.sup_last_handle.slot_token);
+    TEST_ASSERT_EQUAL_UINT32(g_stubs.now_ms, g_stubs.sup_last_ms);
+    seq1 = g_stubs.sup_last_seq;
+    TEST_ASSERT_EQUAL_UINT32(1u, safety_ctrl_get_status().supervision_checkin_fail_count);
+
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(2u, g_stubs.sup_checkin_calls);
+    TEST_ASSERT_EQUAL_UINT32(seq1 + 1u, g_stubs.sup_last_seq);
+    TEST_ASSERT_EQUAL_UINT32(1u, safety_ctrl_get_status().supervision_checkin_fail_count);
+
+    /* Rejected check-in: increments fail counter, does NOT alter LV state machine */
+    g_stubs.sup_checkin_ret = SUPERVISION_ERR_UNAUTHORIZED;
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(3u, g_stubs.sup_checkin_calls);
+    TEST_ASSERT_EQUAL_UINT32(2u, safety_ctrl_get_status().supervision_checkin_fail_count);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, safety_ctrl_get_state());
+}
+
+
+/* 19. WP2-FR-24: Same-cycle monitor queue full drain (kills mutant M1: drain only 1 verdict) */
+static void test_monitor_queue_full_drain_fr24(void)
+{
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    uint32_t before_refreshes = 0u;
+
+    /* Case A: [PASS, FAIL] in same cycle -> SUPERVISION latches and IWDG refresh is blocked */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    step_ms(50u); /* triggers a baseline refresh so next +50 ms is refresh-eligible */
+    feed_vbat(24000u, true);
+    before_refreshes = g_stubs.iwdg_refresh_calls;
+    TEST_ASSERT_TRUE(send_verdict_at(true, g_stubs.now_ms + 50u));
+    TEST_ASSERT_TRUE(send_verdict_at(false, g_stubs.now_ms + 50u));
+    step_ms(50u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION,
+                     safety_ctrl_get_status().fault_flags);
+    TEST_ASSERT_EQUAL_UINT32(before_refreshes, g_stubs.iwdg_refresh_calls);
+
+    /* Case B: [PASS, PASS, PASS, FAIL] (full depth-4 queue) -> SUPERVISION latches & IWDG blocked */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    step_ms(50u);
+    feed_vbat(24000u, true);
+    before_refreshes = g_stubs.iwdg_refresh_calls;
+    TEST_ASSERT_TRUE(send_verdict_at(true, g_stubs.now_ms + 50u));
+    TEST_ASSERT_TRUE(send_verdict_at(true, g_stubs.now_ms + 50u));
+    TEST_ASSERT_TRUE(send_verdict_at(true, g_stubs.now_ms + 50u));
+    TEST_ASSERT_TRUE(send_verdict_at(false, g_stubs.now_ms + 50u));
+    step_ms(50u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION,
+                     safety_ctrl_get_status().fault_flags);
+    TEST_ASSERT_EQUAL_UINT32(before_refreshes, g_stubs.iwdg_refresh_calls);
+
+    /* Case C: [FAIL, PASS] in same cycle -> FAIL sticky, SUPERVISION latches & IWDG blocked */
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    step_ms(50u);
+    feed_vbat(24000u, true);
+    before_refreshes = g_stubs.iwdg_refresh_calls;
+    TEST_ASSERT_TRUE(send_verdict_at(false, g_stubs.now_ms + 50u));
+    TEST_ASSERT_TRUE(send_verdict_at(true, g_stubs.now_ms + 50u));
+    step_ms(50u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, safety_ctrl_get_state());
+    TEST_ASSERT_FALSE(safety_ctrl_get_status().lv_commanded);
+    TEST_ASSERT_BITS(SAFETY_FAULT_SUPERVISION, SAFETY_FAULT_SUPERVISION,
+                     safety_ctrl_get_status().fault_flags);
+    TEST_ASSERT_EQUAL_UINT32(before_refreshes, g_stubs.iwdg_refresh_calls);
+}
+
+/* Bounded-loop rule (Lead systemic ruling): seqlock reader retry bound
+ * SAFETY_SNAPSHOT_MAX_RETRIES (safety_ctrl.h, ED-25). Consistent read on the last
+ * allowed attempt is accepted; a read that never becomes consistent exhausts the
+ * bound and returns the ED-25 fallback (FAULT_OFF, SAFETY_FAULT_INTERNAL,
+ * lv_commanded = false). The attempt count pins the bound exactly. */
+static void test_bounded_snapshot_retry_limit_minus_one_success(void)
+{
+    safety_ctrl_cfg_t cfg = default_cfg();
+    safety_status_t st;
+
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    safety_ctrl_test_set_snap_tear_left(3u); /* LIMIT - 1 torn attempts, literal so a bound change is caught */
+    safety_ctrl_test_clear_snap_attempts();
+    st = safety_ctrl_get_status();
+    TEST_ASSERT_EQUAL_UINT32(4u, SAFETY_SNAPSHOT_MAX_RETRIES); /* pin the documented bound (ED-25) */
+    TEST_ASSERT_EQUAL_UINT32(4u, safety_ctrl_test_snap_attempts());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, st.state);
+    TEST_ASSERT_EQUAL_HEX32(0u, st.fault_flags & SAFETY_FAULT_INTERNAL);
+    safety_ctrl_test_set_snap_tear_left(0u);
+}
+
+static void test_bounded_snapshot_retry_never_consistent(void)
+{
+    safety_ctrl_cfg_t cfg = default_cfg();
+    safety_status_t st;
+
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    safety_ctrl_test_set_snap_tear(true);
+    safety_ctrl_test_clear_snap_attempts();
+    st = safety_ctrl_get_status();
+    safety_ctrl_test_set_snap_tear(false);
+    TEST_ASSERT_EQUAL_UINT32(4u, SAFETY_SNAPSHOT_MAX_RETRIES); /* pin the documented bound (ED-25) */
+    TEST_ASSERT_EQUAL_UINT32(4u, safety_ctrl_test_snap_attempts());
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_FAULT_OFF, st.state);
+    TEST_ASSERT_EQUAL_HEX32(SAFETY_FAULT_INTERNAL, st.fault_flags);
+    TEST_ASSERT_FALSE(st.lv_commanded);
+}
+
+
+/* WP2-L-01: Full 8-slot request queue with 7 REQ_ENABLE then REQ_DISABLE in slot 8 (ED-08) */
+static void test_bounded_request_queue_drain_full_depth_l01(void)
+{
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    uint32_t k = 0u;
+
+    host_stubs_reset();
+    reach_lv_on(&cfg);
+    TEST_ASSERT_EQUAL_UINT32(8u, SAFETY_CTRL_QUEUE_DEPTH);
+
+    for (k = 0u; k < 7u; k++) {
+        TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+    }
+    /* Slot 8 (last slot): deciding REQ_DISABLE must win in the SAME cycle (ED-08) */
+    TEST_ASSERT_TRUE(safety_ctrl_request(SAFETY_REQ_DISABLE, SAFETY_SRC_SERVICE_PORT));
+    /* Queue is now full at 8 slots; 9th push must be rejected */
+    TEST_ASSERT_FALSE(safety_ctrl_request(SAFETY_REQ_ENABLE, SAFETY_SRC_SERVICE_PORT));
+
+    feed_vbat(24000u, true);
+    step_ms(1u);
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_SHUTDOWN, safety_ctrl_get_state());
+    TEST_ASSERT_EQUAL_UINT32(1u, g_stubs.inv_send_disable_calls);
+}
+
+/* R-1 & R-2: Untorn snapshot read takes exactly 1 attempt (kills break-removal mutant)
+ * and s_test_snap_attempts resets automatically at the start of each call. */
+static void test_bounded_snapshot_untorn_single_attempt_r2(void)
+{
+    const safety_ctrl_cfg_t cfg = default_cfg();
+    safety_status_t st;
+
+    host_stubs_reset();
+    boot_to_standby(&cfg);
+    safety_ctrl_test_set_snap_tear(false);
+    safety_ctrl_test_set_snap_tear_left(0u);
+
+    st = safety_ctrl_get_status();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, st.state);
+    TEST_ASSERT_EQUAL_UINT32(1u, safety_ctrl_test_snap_attempts());
+
+    /* Second call without manual clear must still report 1 attempt (R-1 per-call reset) */
+    st = safety_ctrl_get_status();
+    TEST_ASSERT_EQUAL_UINT32(SAFETY_STATE_STANDBY_LV_OFF, st.state);
+    TEST_ASSERT_EQUAL_UINT32(1u, safety_ctrl_test_snap_attempts());
+}
+
 int main(void)
+
 {
     UNITY_BEGIN();
     RUN_TEST(test_pre_init_calls_ignored);
@@ -1283,8 +2048,15 @@ int main(void)
     RUN_TEST(test_direct_module_null_and_boundaries);
     RUN_TEST(test_tick_wraparound_all_timers);
     RUN_TEST(test_matrix_completeness_and_deep_faults);
+    RUN_TEST(test_supervision_bind_and_checkin);
+    RUN_TEST(test_monitor_queue_full_drain_fr24);
+    RUN_TEST(test_bounded_snapshot_retry_limit_minus_one_success);
+    RUN_TEST(test_bounded_snapshot_retry_never_consistent);
+    RUN_TEST(test_bounded_request_queue_drain_full_depth_l01);
+    RUN_TEST(test_bounded_snapshot_untorn_single_attempt_r2);
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
     RUN_TEST(test_revd_ov_fault_and_plausibility);
+    RUN_TEST(test_revd_lv_ratio_plausibility);
 #endif
     return UNITY_END();
 }

@@ -48,59 +48,127 @@ static bool lv_sm_vbat_in_enable_window(const lv_sm_inputs_t *in)
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
 static bool lv_sm_ov_is_faulted(const lv_sm_inputs_t *in)
 {
-    bool faulted = false;
-
-    if (in->revd_available) {
-        if ((!in->ov_fault_io_ok) || in->ov_fault_active) {
-            faulted = true;
-        }
-    }
-    return faulted;
+    return ((!in->ov_fault_io_ok) || in->ov_fault_active);
 }
 
-static bool lv_sm_eval_plausibility(lv_sm_t *sm,
-                                    const lv_sm_inputs_t *in,
-                                    bool lv_cmd,
-                                    bool *out_ram_ok)
+typedef enum {
+    LV_PLAUS_INDETERMINATE = 0u,
+    LV_PLAUS_OFF = 1u,
+    LV_PLAUS_ON = 2u
+} lv_plaus_state_t;
+
+static lv_plaus_state_t lv_sm_classify_plaus(uint32_t vbat_mv,
+                                             uint32_t lv_mv,
+                                             bool samples_valid)
 {
-    bool faulted = false;
+    lv_plaus_state_t cls = LV_PLAUS_INDETERMINATE;
+
+    if (samples_valid && (vbat_mv >= SAFETY_LV_PLAUS_MIN_VBAT_MV)) {
+        /* 64-bit integer ratio math (no floats, no division):
+         * ON  iff V_LV * 5 >= V_BAT * 4
+         * OFF iff V_LV * 5 <= V_BAT * 1
+         * Else INDETERMINATE. */
+        const uint64_t lv_x5 = (uint64_t)lv_mv * (uint64_t)SAFETY_LV_PLAUS_ON_LV_MUL;
+        const uint64_t vbat_x4 = (uint64_t)vbat_mv * (uint64_t)SAFETY_LV_PLAUS_ON_VBAT_MUL;
+        const uint64_t vbat_x1 = (uint64_t)vbat_mv * (uint64_t)SAFETY_LV_PLAUS_OFF_VBAT_MUL;
+
+        if (lv_x5 >= vbat_x4) {
+            cls = LV_PLAUS_ON;
+        } else if (lv_x5 <= vbat_x1) {
+            cls = LV_PLAUS_OFF;
+        } else {
+            cls = LV_PLAUS_INDETERMINATE;
+        }
+    }
+    return cls;
+}
+
+static uint32_t lv_sm_eval_plausibility(lv_sm_t *sm,
+                                        const lv_sm_inputs_t *in,
+                                        bool lv_cmd,
+                                        bool vbat_fresh,
+                                        bool *out_ram_ok)
+{
+    uint32_t fault_bit = SAFETY_FAULT_NONE;
     uint32_t change_ms = 0u;
     uint32_t start_ms = 0u;
+    uint32_t last_lv_seq = 0u;
+    uint32_t last_lv_ms = 0u;
     bool active = false;
     bool ok = true;
 
     safety_sm3_read_acc(&sm->lv_cmd_change_ms_sm3, &change_ms, &ok);
     safety_sm3_read_acc(&sm->plaus_start_ms_sm3, &start_ms, &ok);
     safety_sm3_read_bool_acc(&sm->plaus_active_sm3, &active, &ok);
+    safety_sm3_read_acc(&sm->last_lv_seq_sm3, &last_lv_seq, &ok);
+    safety_sm3_read_acc(&sm->last_lv_seq_ms_sm3, &last_lv_ms, &ok);
     *out_ram_ok = ok;
 
     if (ok) {
-        if (in->revd_available) {
-            const uint32_t settled_ms = (uint32_t)(in->now_ms - change_ms);
-            if (settled_ms >= SAFETY_T_SETTLE_MS) {
-                const bool mismatch = (!in->readback_io_ok) ||
-                                      (!in->readback_valid) ||
-                                      (in->readback_on != lv_cmd);
-                if (mismatch) {
+        bool lv_fresh = false;
+        if (in->lv_sense_io_ok && in->lv_out_valid) {
+            if (in->lv_sample_seq != last_lv_seq) {
+                safety_sm3_write(&sm->last_lv_seq_sm3, in->lv_sample_seq);
+                safety_sm3_write(&sm->last_lv_seq_ms_sm3, in->now_ms);
+                lv_fresh = true;
+            } else {
+                lv_fresh = ((uint32_t)(in->now_ms - last_lv_ms) <= SAFETY_VBAT_STALE_MS);
+            }
+        }
+
+        {
+            const bool samples_valid = in->vbat_io_ok && in->vbat_valid && vbat_fresh && lv_fresh;
+            const lv_plaus_state_t cls = lv_sm_classify_plaus(in->vbat_mv, in->lv_out_mv, samples_valid);
+
+            /* Hold last classified state when INDETERMINATE */
+            if (cls != LV_PLAUS_INDETERMINATE) {
+                safety_sm3_write(&sm->last_lv_plaus_sm3, (uint32_t)cls);
+            }
+
+            if (lv_cmd) {
+                /* Commanded ON: OFF or INDETERMINATE persisting > 500 ms -> LV_PLAUSIBILITY fault */
+                if (cls != LV_PLAUS_ON) {
                     if (!active) {
                         safety_sm3_write_bool(&sm->plaus_active_sm3, true);
                         safety_sm3_write(&sm->plaus_start_ms_sm3, in->now_ms);
                         start_ms = in->now_ms;
                     }
-                    if ((uint32_t)(in->now_ms - start_ms) >= SAFETY_T_PLAUS_MS) {
-                        faulted = true;
+                    if ((uint32_t)(in->now_ms - start_ms) > SAFETY_T_LV_PLAUS_PERSIST_MS) {
+                        fault_bit = SAFETY_FAULT_LV_PLAUSIBILITY;
                     }
                 } else {
                     safety_sm3_write_bool(&sm->plaus_active_sm3, false);
                 }
             } else {
-                safety_sm3_write_bool(&sm->plaus_active_sm3, false);
+                /* Commanded OFF: blank for 500 ms after PD3 LOW (wrap-safe) */
+                const uint32_t off_elapsed_ms = (uint32_t)(in->now_ms - change_ms);
+                if (off_elapsed_ms > SAFETY_T_LV_OFF_BLANK_MS) {
+                    if (!samples_valid) {
+                        /* Invalid/stale samples -> INDETERMINATE persisting > 500 ms -> LV_STUCK_ON */
+                        if (!active) {
+                            safety_sm3_write_bool(&sm->plaus_active_sm3, true);
+                            safety_sm3_write(&sm->plaus_start_ms_sm3, in->now_ms);
+                            start_ms = in->now_ms;
+                        }
+                        if ((uint32_t)(in->now_ms - start_ms) > SAFETY_T_LV_PLAUS_PERSIST_MS) {
+                            fault_bit = SAFETY_FAULT_LV_STUCK_ON;
+                        }
+                    } else if ((in->vbat_mv >= SAFETY_LV_PLAUS_MIN_VBAT_MV) &&
+                               (cls != LV_PLAUS_OFF)) {
+                        /* After blanking, V_LV * 5 > V_BAT -> immediate LV_STUCK_ON (reset-only) */
+                        fault_bit = SAFETY_FAULT_LV_STUCK_ON;
+                    } else {
+                        /* WP2-FR-23: Valid OFF or valid VBAT < 11000 mV while LV commanded OFF:
+                         * skip ratio fault and reset plaus_active (do not latch reset-only 0x800). */
+                        safety_sm3_write_bool(&sm->plaus_active_sm3, false);
+                    }
+                } else {
+                    safety_sm3_write_bool(&sm->plaus_active_sm3, false);
+                }
             }
-        } else {
-            safety_sm3_write_bool(&sm->plaus_active_sm3, false);
         }
     }
-    return faulted;
+    return fault_bit;
 }
 #endif
 
@@ -240,6 +308,14 @@ static safety_refusal_t lv_sm_check_enable_guards(const lv_sm_t *sm,
         refusal = SAFETY_REFUSE_VBAT_INVALID;
     } else if (!lv_sm_vbat_in_enable_window(in)) {
         refusal = SAFETY_REFUSE_VBAT_OUT_OF_RANGE;
+#if (SAFETY_CTRL_BOARD_REV_D != 0)
+    } else if (!in->revd_available) {
+        /* WP2-FR-19: revd_available == false is never a bypass; refuse without latching */
+        refusal = SAFETY_REFUSE_REVD_DIAG_UNAVAILABLE;
+    } else if (lv_sm_ov_is_faulted(in)) {
+        /* WP2-FR-17: Explicit lv on while OV tripped or I/O failed is refused at the request */
+        refusal = SAFETY_REFUSE_OV_ACTIVE;
+#endif
     } else {
         refusal = SAFETY_REFUSE_NONE;
     }
@@ -265,28 +341,29 @@ static uint32_t lv_sm_collect_faults(lv_sm_t *sm,
     if (in->supervision_fault) {
         new_faults |= SAFETY_FAULT_SUPERVISION;
     }
-#if (SAFETY_CTRL_BOARD_REV_D != 0)
-    if (lv_sm_ov_is_faulted(in)) {
-        new_faults |= SAFETY_FAULT_OV_HW;
-    }
-    {
-        bool plaus_ram_ok = true;
-        if (lv_sm_eval_plausibility(sm, in, lv_cmd, &plaus_ram_ok)) {
-            new_faults |= SAFETY_FAULT_LV_PLAUSIBILITY;
-        }
-        if (!plaus_ram_ok) {
-            ram_ok = false;
-        }
-    }
-#else
-    (void)lv_cmd;
-#endif
     if (check_vbat) {
         bool vbat_ram_ok = true;
         new_faults |= lv_sm_eval_runtime_vbat(sm, in, &vbat_ram_ok);
         if (!vbat_ram_ok) {
             ram_ok = false;
         }
+#if (SAFETY_CTRL_BOARD_REV_D != 0)
+        if (!in->revd_available) {
+            /* WP2-FR-19: Diagnostics lost while energized -> latch FAULT_OFF */
+            new_faults |= SAFETY_FAULT_REVD_DIAG_UNAVAILABLE;
+        } else {
+            bool plaus_ram_ok = true;
+            if (lv_sm_ov_is_faulted(in)) {
+                new_faults |= SAFETY_FAULT_OV_HW;
+            }
+            new_faults |= lv_sm_eval_plausibility(sm, in, lv_cmd, true, &plaus_ram_ok);
+            if (!plaus_ram_ok) {
+                ram_ok = false;
+            }
+        }
+#else
+        (void)lv_cmd;
+#endif
     }
     if (check_inv_fault && sm->cfg.inv_fault_cuts_feed && in->inv_fault_active) {
         new_faults |= SAFETY_FAULT_INV_FAULT;
@@ -313,6 +390,9 @@ bool lv_sm_init(lv_sm_t *sm, const safety_ctrl_cfg_t *cfg, uint32_t init_ms)
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
         safety_sm3_write(&sm->plaus_start_ms_sm3, init_ms);
         safety_sm3_write_bool(&sm->plaus_active_sm3, false);
+        safety_sm3_write(&sm->last_lv_plaus_sm3, (uint32_t)LV_PLAUS_OFF);
+        safety_sm3_write(&sm->last_lv_seq_sm3, 0u);
+        safety_sm3_write(&sm->last_lv_seq_ms_sm3, init_ms);
 #endif
         safety_sm3_write_bool(&sm->disable_sent_sm3, false);
         safety_sm3_write_bool(&sm->shutdown_timed_out_sm3, false);
@@ -441,7 +521,7 @@ static void lv_sm_step_fault_off(lv_sm_t *sm,
         if (!lv_sm_source_in_mask(in->req_src, SAFETY_CLEAR_FAULT_SOURCES_MASK)) {
             sm->last_refusal = SAFETY_REFUSE_DISALLOWED_SOURCE;
         } else if ((!init_valid) || grace_expired ||
-                   ((all_faults & (SAFETY_FAULT_SELFTEST | SAFETY_FAULT_INTERNAL)) != 0u)) {
+                   ((all_faults & (SAFETY_FAULT_SELFTEST | SAFETY_FAULT_INTERNAL | SAFETY_FAULT_LV_STUCK_ON)) != 0u)) {
             /* ED-28 / WP2-FR-03: SELFTEST, INTERNAL, init failure, and grace expiry clear ONLY on reset */
             sm->last_refusal = SAFETY_REFUSE_NON_CLEARABLE_FAULT;
         } else {
@@ -451,8 +531,17 @@ static void lv_sm_step_fault_off(lv_sm_t *sm,
                                 SAFETY_FAULT_VBAT_OVERVOLT)) != 0u);
             const bool vbat_bad = vbat_latched && (!lv_sm_vbat_in_enable_window(in));
             const bool inv_bad = sm->cfg.inv_fault_cuts_feed && in->inv_fault_active;
+#if (SAFETY_CTRL_BOARD_REV_D != 0)
+            const bool ov_latched = ((all_faults & SAFETY_FAULT_OV_HW) != 0u);
+            const bool ov_bad = ov_latched && ((!in->revd_available) || lv_sm_ov_is_faulted(in));
+            const bool revd_latched = ((all_faults & SAFETY_FAULT_REVD_DIAG_UNAVAILABLE) != 0u);
+            const bool revd_bad = revd_latched && (!in->revd_available);
+            const bool cause_active = (common_faults != SAFETY_FAULT_NONE) || vbat_bad || inv_bad || ov_bad || revd_bad;
+#else
+            const bool cause_active = (common_faults != SAFETY_FAULT_NONE) || vbat_bad || inv_bad;
+#endif
 
-            if ((common_faults != SAFETY_FAULT_NONE) || vbat_bad || inv_bad) {
+            if (cause_active) {
                 sm->last_refusal = SAFETY_REFUSE_CAUSE_STILL_ACTIVE;
             } else {
                 safety_sm3_write(&sm->fault_flags_sm3, SAFETY_FAULT_NONE);
@@ -542,6 +631,16 @@ void lv_sm_step(lv_sm_t *sm, program_flow_t *pf, const lv_sm_inputs_t *in, lv_sm
                     bool vbat_track_ram_ok = true;
                     const bool vbat_fresh = lv_sm_track_standby_vbat_fresh(sm, in, &vbat_track_ram_ok);
                     uint32_t st_faults = lv_sm_collect_faults(sm, in, lv_cmd, false, false, &sub_ram_ok);
+#if (SAFETY_CTRL_BOARD_REV_D != 0)
+                    if (in->revd_available) {
+                        bool off_plaus_ram_ok = true;
+                        st_faults |= lv_sm_eval_plausibility(sm, in, false, vbat_fresh, &off_plaus_ram_ok);
+                        if (!off_plaus_ram_ok) {
+                            sub_ram_ok = false;
+                            st_faults |= SAFETY_FAULT_INTERNAL;
+                        }
+                    }
+#endif
                     if (!vbat_track_ram_ok) {
                         sub_ram_ok = false;
                         st_faults |= SAFETY_FAULT_INTERNAL;
