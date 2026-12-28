@@ -1,0 +1,42 @@
+# KDI-1 WP7 Supervision cppcheck MISRA C:2012 Allowlist (WP2-FR-12, strict M4)
+# Format (fixed-string matching on file:line: AND [rule], no regex on paths):
+#   DEV-ID | relative/file/path | cppcheck-rule-id | line_number
+#
+# Errors and warnings are NEVER allowlisted and always fail scripts/build_host.sh.
+# Every entry maps 1-to-1 to a documented deviation in docs/deviations.md.
+
+# DEV-701: Public frozen-contract (v1.2), SVC handler & WP7 library API functions called from external TUs
+DEV-701 | src/svc_ram_sm3.c | staticFunction | 5
+DEV-701 | src/svc_ram_sm3.c | staticFunction | 31
+DEV-701 | src/svc_watchdog.c | staticFunction | 255
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 255
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 438
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 517
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 539
+DEV-701 | src/svc_watchdog.c | staticFunction | 571
+DEV-701 | src/svc_watchdog.c | staticFunction | 596
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 617
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 635
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 650
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 781
+DEV-701 | src/svc_watchdog.c | misra-c2012-8.7 | 792
+DEV-701 | src/svc_log.c | misra-c2012-8.7 | 94
+DEV-701 | src/svc_log.c | misra-c2012-8.7 | 110
+DEV-701 | src/svc_log.c | staticFunction | 121
+DEV-701 | src/svc_log.c | misra-c2012-8.7 | 159
+DEV-701 | src/svc_log.c | misra-c2012-8.7 | 190
+DEV-701 | src/svc_telemetry.c | misra-c2012-8.7 | 38
+DEV-701 | src/svc_monitor_task.c | staticFunction | 16
+DEV-701 | src/svc_monitor_task.c | misra-c2012-8.7 | 32
+
+# DEV-702: ARMv7E-M inline asm (mrs %0, ipsr) output operand not modeled by cppcheck under -D__arm__=1 -D__ARM_ARCH=7
+DEV-702 | src/svc_watchdog.c | knownConditionTrueFalse | 125
+
+# DEV-703: File-scope static RTOS control blocks, task stack & MPU-section privileged seal flag (MISRA Rule 8.9)
+DEV-703 | src/svc_watchdog.c | misra-c2012-8.9 | 68
+DEV-703 | src/svc_log.c | misra-c2012-8.9 | 12
+DEV-703 | src/svc_monitor_task.c | misra-c2012-8.9 | 5
+DEV-703 | src/svc_monitor_task.c | misra-c2012-8.9 | 6
+
+# DEV-704: cppcheck false positive on volatile seqlock generation double-read (g1 == g2)
+DEV-704 | src/svc_watchdog.c | knownConditionTrueFalse | 231
