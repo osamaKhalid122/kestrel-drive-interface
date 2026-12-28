@@ -1,0 +1,3 @@
+# Language stats: count the firmware, not the board-generation scripts or vendored test framework
+hardware/*.py linguist-detectable=false
+firmware/**/tests/unity/** linguist-vendored
