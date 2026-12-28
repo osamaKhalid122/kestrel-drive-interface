@@ -1,0 +1,16 @@
+# KDI-1 WP1 Platform build and coverage artifacts (WP2-FR-13)
+out_host/
+build/
+build_*/
+*.o
+*.d
+*.su
+*.gcda
+*.gcno
+*.gcov
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+compile_commands.json
