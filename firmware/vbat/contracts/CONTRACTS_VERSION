@@ -1,0 +1,13 @@
+KDI-1 WP3 VBAT contract/frozen header copies (read-only).
+contracts/include: lead contract pack v1.2 (frozen baseline, additive on v1.1); sha256s match the v1.2 manifest; re-copied 2026-12-28 13:00 PKT.
+contracts/frozen: frozen WP2 safety_ctrl and WP1 platform headers (bsp_config_block.h re-copied from platform after WP1 update).
+
+ccbbc22280ddc5db9b61516868b6708dea8ea6ab3331314d0d71643fafd04a2f  include/osal.h
+bd3f604834d57fec97925997596bf5acacd9907a652a2f4e289a1ec5542439ba  include/vbat_telemetry_if.h
+41a0ae30e44227619f321658b29493bc3b1ad8ede4ea98db85a6806f82f21a15  frozen/bsp_config.h
+3fd708ba7016800c2cca1c0b06342fee4ada497345093b901278d2da94b7bf78  frozen/bsp_config_block.h
+871384261d049c0026f28159813b372b641ea43df98df651aebcebf66495ffe4  frozen/revd_if.h
+6e2e0512981cc36b5ed0aa95be69e8820501ab81a3c8ffce94dc962ba1e51ac6  frozen/safety_ctrl.h (WP2.2, synced after WP2.2 Review PASS)
+df5a3765e5a8be48016826a86d0ac7cd336c5e7b3a9c350982cde2a844dbee1c  include/supervision_if.h (included by WP2.2 safety_ctrl.h)
+8fe4cd49e0ace70884db2cb0f0c890063fb5fe6f4f8433e24ca3432bb7e364c2  frozen/vbat_if.h
+No contract stub is vendored: WP3 tests use their own test doubles for osal_tick_ms and safety_ctrl_get_state.

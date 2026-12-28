@@ -1,0 +1,7 @@
+out_host/
+build_cmake_*/
+*.o
+*.su
+*.gcda
+*.gcno
+*.gcov
