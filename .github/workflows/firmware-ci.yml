@@ -1,0 +1,171 @@
+---
+# Kestrel Drive Interface (KDI-1) - WP8 firmware CI
+#
+# Runs inside the pinned WP8 image (ci/docker/Dockerfile).
+# Nothing is pushed by this file.
+# Expected repository layout (architecture D10, firmware/):
+#   firmware/<wp>/scripts/build_host.sh
+#   firmware/contracts/check.sh
+#   firmware/tools/heavy.sh
+#   firmware/ci/run_local.sh, firmware/ci/docker/Dockerfile
+# Repo flow (Lead ruling): main holds rev D, docs, contracts v1.2 and
+# WP2/WP2.1. Each WP branches from main and is PR-merged into main after
+# a Review PASS, so a CI branch is main plus one WP. A WP folder absent
+# from the branch is listed as "not present on this branch" and does not
+# fail; a tool SKIP still fails (KC-13).
+# Layout mapping from the development box is UNVERIFIED until the
+# repository exists. Every uses: is pinned to a full commit SHA resolved
+# with a read-only public GitHub API GET; the tag is kept as a comment.
+# The WP matrix comes from firmware/ci/wp_list.txt (canonical WP list).
+name: kdi1-firmware-ci
+
+"on":
+  push:
+    branches:
+      - main
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-ci.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KDI1_IMAGE: kdi1-ci:pinned
+
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      wps: ${{ steps.find.outputs.wps }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: find
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Matrix = canonical list entries whose directory is present on this branch.
+          # A listed WP whose directory is missing is ABSENT (listed, not failed);
+          # a present directory without scripts/build_host.sh fails later in run_local.sh.
+          wps=()
+          while IFS= read -r wp; do
+            wp="${wp%%#*}"; wp="${wp//[[:space:]]/}"
+            [[ -z "${wp}" ]] && continue
+            if [[ ! "${wp}" =~ ^[a-z][a-z0-9_]*$ ]]; then
+              echo "invalid WP name in wp_list.txt" >&2; exit 1
+            fi
+            if [[ -d "firmware/${wp}" ]]; then
+              wps+=("\"${wp}\"")
+            else
+              echo "ABSENT: ${wp} (not present on this branch)"
+            fi
+          done < firmware/ci/wp_list.txt
+          if [[ "${#wps[@]}" -eq 0 ]]; then
+            echo "no work packages present" >&2
+            exit 1
+          fi
+          json="$(IFS=,; echo "${wps[*]}")"
+          echo "wps=[${json}]" >> "${GITHUB_OUTPUT}"
+          echo "matrix: [${json}]"
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build pinned CI image once
+        run: >-
+          docker build -f firmware/ci/docker/Dockerfile
+          -t "${KDI1_IMAGE}" firmware/ci/docker
+      - name: Save image
+        run: docker save "${KDI1_IMAGE}" -o kdi1-ci-image.tar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kdi1-ci-image
+          path: kdi1-ci-image.tar
+          retention-days: 1
+
+  contracts:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: kdi1-ci-image
+      - name: Load pinned CI image
+        run: docker load -i kdi1-ci-image.tar
+      - name: Contract check and WP copy sha256 check
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work "${KDI1_IMAGE}" \
+            bash firmware/ci/run_local.sh --contracts-only
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: contracts-logs
+          path: |
+            firmware/ci/out/logs/
+            firmware/ci/out/summary.txt
+          if-no-files-found: warn
+
+  wp:
+    needs: [discover, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        wp: ${{ fromJson(needs.discover.outputs.wps) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: kdi1-ci-image
+      - name: Load pinned CI image
+        run: docker load -i kdi1-ci-image.tar
+      - name: WP gates (build, CMake, coverage, FR-12, sweep)
+        run: |
+          set -euo pipefail
+          # Validate the matrix value against the pinned WP list before use.
+          if ! grep -qx -- "${WP}" firmware/ci/wp_list.txt; then
+            echo "WP is not on firmware/ci/wp_list.txt" >&2
+            exit 1
+          fi
+          docker run --rm --user "$(id -u):$(id -g)" -v "${PWD}:/work" -w /work "${KDI1_IMAGE}" \
+            bash firmware/ci/run_local.sh --skip-contracts "${WP}"
+        env:
+          WP: ${{ matrix.wp }}
+      - name: Stack-usage and memory reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.wp }}-reports
+          path: |
+            firmware/ci/out/logs/
+            firmware/ci/out/summary.txt
+            firmware/ci/out/**/*.su
+            firmware/ci/out/**/*.map
+            firmware/ci/out/super/reports/
+            firmware/ci/out/capture/
+          if-no-files-found: warn
