@@ -1,4 +1,4 @@
-# Kestrel Drive Interface (KDI-1): firmware architecture (v1.4, ASIL D architecture, not achieved)
+# Kestrel Drive Interface (KDI-1): firmware architecture (v1.5, ASIL D architecture, not achieved)
 
 Status: baseline. FreeRTOS at 400 MHz on VOS1 and the ISO 26262 ASIL D target are approved by Osama. All remaining architecture decisions are made by the firmware lead and recorded in section 23 (Osama delegated them on 2026-12-28).
 Target: STM32H723VGT6 on the rev C interface board, with rev D changes (OV_FAULT_MCU on PD5, LV_OUT_SENSE on PA6, per the hardware lead; still to be checked against the rev D schematic). Inputs are pinmap.md and inverter-interface-facts.md in this folder.
@@ -13,6 +13,7 @@ Anything not confirmed by a source is marked **UNVERIFIED**. Numbers I computed 
 | v1.2 | 2026-12-28 | D1: rev D is QM, claim "ASIL D architecture, not achieved"; ext_wdg_if moved to REV_E. VBAT runtime cut lowered from 45.5 V to 44.0 V against the confirmed OV trip worst case (45.2-48.1 V). |
 | v1.3 | 2026-12-28 | D11: hardware OV comparator is the primary overvoltage barrier; the software 44.0 V cut is a secondary layer and is not required to act first (review WP2-AC-07). Corrected the divider tolerance statement. Removed stale "pins not assigned" and "provisional" prose (WP2-AC-08). |
 | v1.4 | 2026-12-28 | Hardware lead full OV worst case including TL431A temperature drift: trip 44.40-49.01 V, release 41.23-45.94 V, minimum hysteresis 2.97 V; lowest trip for plausibility is now 44.4 V (was 45.2 V). Runtime cut stays 44.0 V under D11. Enable additionally requires OV_FAULT_MCU inactive on rev D, because release can be as low as 41.23 V, inside the enable window. |
+| v1.5 | 2026-12-28 | Resolved internal doc contradictions: unlock required in v1 per D7 (integration sets require_unlock = true, WP2.2 FR-18 flips SAFETY_REQUIRE_UNLOCK_DEFAULT); §15 service-port commands aligned to D5/D7/CD-03/CD-04 (disable|clear only, unlock, can config, vbat cal, EEPROM get only); §14 notes no host motion command stream repeat in v1; D6 service-port session timeout 30 s (build-time configurable, UNVERIFIED); §11.3 QM deadline 1000 ms (degradation only); §10.1/§12 inv_fault_cuts_feed = true per D9; §10.2/§12/§22.1 Rev D pins PD5/PA6; added §24 Interface contracts (firmware/contracts/, CD-01..CD-11). |
 
 ## 1. Role and scope
 The board is the vehicle-side host for one inverter. It:
@@ -176,7 +177,7 @@ The safe state of this board is **LV feed off**: PD3 (LV_EN) low, held low by R4
 | ID | Safety goal | Safe state | Notes |
 |---|---|---|---|
 | SG1 | The LV feed shall not be on unless it was explicitly requested and VBAT is inside the enable window 11.5-43.0 V. | LV feed off | Covers unintended enable at boot, after reset, and outside the firmware VBAT window (section 9). |
-| SG2 | The LV feed shall be turned off when a fault that requires it is detected: VBAT outside the runtime limits (below 11.0 V or above 44.0 V), hardware OV cutoff active (rev D), LV switch implausible (rev D), internal diagnostic fault, or loss of supervision. | LV feed off | Which inverter faults cut the feed is still a question for Osama (section 23). |
+| SG2 | The LV feed shall be turned off when a fault that requires it is detected: VBAT outside the runtime limits (below 11.0 V or above 44.0 V), hardware OV cutoff active (rev D), LV switch implausible (rev D), internal diagnostic fault, or loss of supervision. | LV feed off | Inverter faults cut the feed in v1 (`inv_fault_cuts_feed` = true, fixed per D9). |
 | SG3 | An orderly stop shall command the inverter to Disable before the LV feed is removed, unless the fault requires an immediate cut. | LV feed off, after Disable | Disable is 0x019 data 0x00 ([INV-DOC-1], inverter-interface-facts.md, commands). |
 
 The item-level hazard analysis and the FTTI are not available. Section 10.3 uses a proposed budget.
@@ -199,7 +200,7 @@ FSR = functional safety requirement, TSR = technical safety requirement. Modules
 | TSR-06 | The IWDG is refreshed only by safety_ctrl, and only when the latest monitor verdict is pass and not older than 150 ms, and safety_ctrl's program-flow signature is valid. Gate conditions are checked every 1 ms; the refresh happens at most every 50 ms. Startup grace: the verdict starts as fail; until the first monitor report, and for less than 150 ms, refresh is allowed only while in SAFE_OFF (section 13). | svc_watchdog, safety_ctrl, monitor |
 | TSR-07 | IWDG timeout about 200 ms nominal, hardware-watchdog option byte so it runs from reset (RM0468 section 50.3.4). IWDG clock is the LSI (RM0468 section 50.1). | bsp, svc_watchdog |
 | TSR-08 | VBAT is sampled at about 50 Hz with the longest ADC sample time, filtered by WP3, checked for plausibility, and marked invalid on ADC or range failure. vbat_if returns {mv, sample_seq, valid}. An invalid VBAT, or no new sample for more than 60 ms, blocks enable and, while the feed is on, turns it off. | svc_vbat, drv_adc, safety_ctrl |
-| TSR-09 (rev D, planned) | LV switch plausibility: compare the commanded PD3 state with the switched LV output ADC readback after a settling time. Comparison starts T_settle = 50 ms (compile-time, UNVERIFIED) after the command changes. A mismatch lasting T_plaus = 100 ms (compile-time, UNVERIFIED) is a fault: feed commanded off and latched. The switched LV output readback (net LV_OUT_SENSE) is the main plausibility check. A PD3 IDR readback only proves the pad is not stuck and is not a substitute. Pin still being assigned. | safety_ctrl, svc_vbat |
+| TSR-09 (rev D) | LV switch plausibility: compare the commanded PD3 state with the switched LV output ADC readback after a settling time. Comparison starts T_settle = 50 ms (compile-time, UNVERIFIED) after the command changes. A mismatch lasting T_plaus = 100 ms (compile-time, UNVERIFIED) is a fault: feed commanded off and latched. The switched LV output readback (net LV_OUT_SENSE on PA6, ADC12_INP3, per the hardware lead) is the main plausibility check. A PD3 IDR readback only proves the pad is not stuck and is not a substitute. | safety_ctrl, svc_vbat |
 | TSR-10 (rev D) | OV_FAULT on an EXTI-capable pin: the EXTI event posts to safety_ctrl, which commands PD3 low and latches FAULT_OFF. The hardware cutoff already forces the feed off; firmware must not re-enable while OV_FAULT is active. OV_FAULT is active-high: 0 V when idle, about 4.85 V at the Q6 collector when tripped, divided to <= 3.3 V at the MCU (hardware lead). Net OV_FAULT_MCU on PD5 (EXTI5, rising edge), per the hardware lead. | safety_ctrl, bsp |
 | TSR-11 | All safety-relevant RAM state is stored with an inverted copy and checked before use (UM2331 RAM_SM_3): state, fault latch, cfg, timers, debounce counters, sample_seq tracking, monitor timestamps and verdict, unlock and initialized flags, and the flow signature. The runtime config carries a CRC checked every cycle. A mismatch drives PD3 low, latches FAULT_OFF and withholds the refresh. | safety_ctrl, svc_vbat |
 | TSR-12 | Configuration data in flash (CAN bitrate, VBAT calibration) carry a CRC; an invalid CRC means "not configured" and keeps the safe behaviour. | svc config, CRC unit |
@@ -292,7 +293,7 @@ PD2 (CAN_STB) and PD3 (LV_EN) share GPIOD, which is privileged-only. WP1 also pr
 - safety_ctrl drains the verdict queue inside its step. The queue has depth 4 and is drained completely; if any drained verdict is false, a fail is latched. A verdict older than 150 ms counts as a fail, so a monitor that passed once and then hung also stops the refresh. 150 ms allows one missed 100 ms report plus margin (derivation).
 - The monitor verdict queue is the only supervision input to safety_ctrl.
 - Timing freedom from interference: monitor runs at priority 4, above the QM tasks eth_net (3) and service (2) (section 3).
-- eth_net and service are QM. monitor supervises them and reports degradation in status and logs, but their state never changes the verdict and never withholds the IWDG refresh.
+- eth_net and service are QM. monitor supervises them against a 1000 ms deadline and reports degradation in status and logs only, with no reset; their state never changes the verdict and never withholds the IWDG refresh.
 - The IWDG refresh is done by safety_ctrl only, and only if the monitor verdict is pass and not older than 150 ms, and safety_ctrl's program-flow signature is valid.
 - Startup: the scheduler does not start until the startup self-tests have finished; they return pass or fail. Runtime self-tests report PENDING, PASS or FAIL with a timeout.
 - Startup grace: the monitor verdict starts as fail. Until the first monitor report, and for less than 150 ms after start, safety_ctrl may refresh the IWDG only while it is in SAFE_OFF. If the grace expires with no monitor pass, SUPERVISION latches and the state goes to FAULT_OFF, cleared only by reset. 150 ms is below the minimum IWDG timeout of about 190 ms (derived, section 10.3), so a missing monitor still causes a reset.
@@ -320,7 +321,7 @@ FreeRTOS is not certified to ISO 26262. SAFERTOS is the pre-certified alternativ
 - Boolean safety flags use TRUE = 0xA5A55A5A and FALSE = 0x3C3CC3C3, with inverses and set-membership checks (TSR-18). RAM_SM_3 checks use volatile or barrier accessors.
 - The read-only status snapshot uses a seqlock or generation counter.
 - PD3 is written once per cycle, with disable taking precedence.
-- An unlock API exists. Whether unlock is required is a compile-time policy default; the default is "not required" until Osama decides (section 23).
+- Unlock is required in v1 per D7 (`unlock <token>` then `lv on` within 5 s; token stored in the CRC-protected config block). Integration sets `require_unlock = true`, and WP2.2 (FR-18) flips `SAFETY_REQUIRE_UNLOCK_DEFAULT` to true.
 
 ## 12. Safe state and LV-feed state machine
 Hardware facts:
@@ -352,7 +353,7 @@ SHUTDOWN    -> FAULT_OFF       immediate-cut fault overrides SHUTDOWN
 LV_ON       -> FAULT_OFF       VBAT < 11.0 V or > 44.0 V for 3 consecutive new median samples (sample_seq), VBAT invalid,
                                OV_FAULT (rev D), LV switch implausible (rev D), internal diagnostic fault,
                                supervision verdict fail, no new VBAT sample for more than 60 ms,
-                               inverter fault when inv_fault_cuts_feed is true (compile-time default true until Osama decides)
+                               inverter fault (`inv_fault_cuts_feed` = true, fixed for v1 per D9)
 FAULT_OFF   -> STANDBY_LV_OFF  only by explicit clear from a source in the fault-clear mask (service port only
                                by default), and only when the cause is gone; never for a SELFTEST fault
 ```
@@ -364,14 +365,14 @@ Other rules:
 - **Stale upstream commands:** can_inv owns this. It requests disable through the normal request path; safety_ctrl has no host command timeout of its own.
 - **Timing constants (compile-time, UNVERIFIED):** T_shutdown = 2000 ms, T_settle = 50 ms, T_plaus = 100 ms.
 - **Output:** PD3 is written once per cycle, after all queued requests are evaluated. Disable takes precedence over enable, so an enable followed by a disable in the same cycle never turns the feed on.
-- **inverter fault:** inv_fault_cuts_feed is a compile-time constant, default true until Osama decides. inverter_if_is_disabled_state() returns false while telemetry is absent.
-- **Unlock:** an unlock API exists. The unlock-required policy is a compile-time default, currently not required, pending Osama.
+- **inverter fault:** `inv_fault_cuts_feed` = true, fixed for v1 per D9. `inverter_if_is_disabled_state()` returns false while telemetry is absent.
+- **Unlock:** required in v1 per D7 (`unlock <token>` then `lv on` within 5 s). Integration sets `require_unlock = true`, and WP2.2 (FR-18) flips `SAFETY_REQUIRE_UNLOCK_DEFAULT` to true.
 - **Invalid state:** any invalid state value drives PD3 low, goes to FAULT_OFF and withholds the IWDG refresh.
 - **Invalid config at init:** PD3 low, FAULT_OFF, internal fault latched, refresh withheld.
 - EXT_GPIO PE2–PE4 stay inputs with no pulls until their levels and direction are confirmed.
-- Rev D diagnostics, planned (nets OV_FAULT_MCU and LV_OUT_SENSE, pins still being assigned):
+- Rev D diagnostics (OV_FAULT_MCU = PD5 / EXTI5, LV_OUT_SENSE = PA6 / ADC12_INP3, per the hardware lead):
   - **LV switch plausibility (TSR-09):** each safety_ctrl cycle compares the commanded PD3 state with the switched LV output readback. The switched LV output readback is the main plausibility check; a PD3 IDR readback only proves the pad is not stuck. Commanded on but readback low, or commanded off but readback high, after T_settle = 50 ms, for T_plaus = 100 ms (compile-time constants, UNVERIFIED) leads to FAULT_OFF and a latched fault. On rev C this check is compiled out and the status reports "readback not available".
-  - **OV_FAULT handling (TSR-10):** the OV_FAULT EXTI posts an event to safety_ctrl. safety_ctrl drives PD3 low and latches FAULT_OFF. Enable is refused while OV_FAULT is active. The hardware cutoff already removes the feed; firmware adds the latch and the reporting. Active-high (0 V idle, about 4.85 V at the Q6 collector when tripped, divided to <= 3.3 V at the MCU). Pin still being assigned.
+  - **OV_FAULT handling (TSR-10):** the OV_FAULT EXTI on PD5 (EXTI5, rising edge, per the hardware lead) posts an event to safety_ctrl. safety_ctrl drives PD3 low and latches FAULT_OFF. Enable is refused while OV_FAULT is active. The hardware cutoff already removes the feed; firmware adds the latch and the reporting. Active-high (0 V idle, about 4.85 V at the Q6 collector when tripped, divided to <= 3.3 V at the MCU).
   - LV_ON -> FAULT_OFF on either diagnostic.
 
 ## 13. Watchdog
@@ -405,7 +406,7 @@ Other rules:
 - **Bus-silent until configured:** while not configured, FDCAN1 runs in bus monitoring mode, FDCAN_CCCR.MON = 1, in which it can receive but sends only recessive bits, including ACK and error flags (RM0468 section 61.4, "Bus monitoring mode"). Monitoring mode is chosen over restricted operation mode (CCCR.ASM), because restricted mode still acknowledges valid frames (RM0468, "Restricted operation mode"). The transceiver also stays in standby (PD2 pulled up by R14) until LV_ENABLING. Once configured with a valid CRC, the controller may leave monitoring mode, but it still transmits nothing until the LV feed sequence allows it.
 - Hold PD2 low (normal mode) only from LV_ENABLING onward. At boot the transceiver is in standby (pinmap.md §3.8).
 - can_inv decodes 0x016 (state, fault bits, ms since last command) and sends 0x019 commands.
-- While the board is the controlling host and the inverter is enabled, it repeats the current command every T_cmd. Default T_cmd = 100 ms, which is well under the 1000 ms CanTimeoutMs seen in [INV-DOC-1] p.52. Both values are configurable.
+- In v1 the board is a supervisory node (D5) and does not repeat a host motion command stream; it sends only supervisory Disable (0x00) and Clear Faults (0xFF). If a future controlling-host mode is added, periodic command repetition at T_cmd (default 100 ms, well under the 1000 ms CanTimeoutMs seen in [INV-DOC-1] p.52; both configurable) applies.
 - If the upstream command source goes stale, send Disable (0x00) rather than letting the inverter time out. This is a proposal for Osama to confirm.
 - ES0491 2.22.2 (Tx buffer plus Tx FIFO ordering): use the Tx FIFO only.
 
@@ -420,18 +421,21 @@ Commands:
 | `help` | List commands |
 | `info` | Firmware version, reset reason, uptime |
 | `status` | LV state, VBAT, inverter state and faults, CAN and ETH link |
-| `lv on` / `lv off` | Request LV feed on or off; goes through safety_ctrl |
+| `unlock <token>` | Authenticate against the CRC-protected token hash in flash config and open a 5 s unlock window for `lv on` (D7) |
+| `lv on` / `lv off` | Request LV feed on (requires active 5 s unlock per D7) or off (always allowed); goes through safety_ctrl |
 | `fault clear` | Clear a board fault if its cause is gone. The service port is the only fault-clear source by default (section 12). |
-| `inv cmd <disable\|torque\|vel\|clear>` | Forward an inverter command (gated) |
-| `inv eeprom get <id>` / `inv eeprom set <id> <val>` | EEPROM access, only when the inverter is in ReadyToSwitch ([INV-DOC-1] p.55) |
+| `inv cmd <disable\|clear>` | Send supervisory Disable (0x00) or Clear Faults (0xFF when Faulted) per D5; torque and velocity commands are not offered in v1 |
+| `inv eeprom get <id>` | Read an inverter EEPROM parameter, only when the inverter is in ReadyToSwitch ([INV-DOC-1] p.55); EEPROM set is not offered in v1 (CD-04) |
 | `can stats` | Counters and bus-off count |
+| `can config <bitrate>` | Configure classic CAN bitrate (125k, 250k, 500k default, or 1000k) in the CRC-protected flash config block; allowed only while LV feed is off (section 14) |
+| `vbat cal <mV>` | One-point VBAT gain calibration against a meter reading (LV feed off only; +/-5 % gain bound, CD-03; section 9, D11) |
 | `phy dump` / `phy role <leader\|follower>` | PHY registers and role |
 | `gpio` | Read EXT_GPIO inputs |
 | `log level <n>` | Log verbosity |
 | `reboot` | Software reset; the LV feed stays off afterwards |
 | `dfu` | Optional: jump to the bootloader |
 
-Enabling the LV feed or forwarding motion commands over USB or UART may require an unlock step. That is an open question for Osama.
+Enabling the LV feed over USB or UART requires an unlock step in v1 per D7 (`unlock <token>` then `lv on` within 5 s); integration sets `require_unlock = true`, and WP2.2 (FR-18) flips `SAFETY_REQUIRE_UNLOCK_DEFAULT` to true. Motion commands (torque/vel) and EEPROM set are not offered in v1 (D5, CD-04).
 
 ## 16. Bootloader and update (optional)
 - The ROM bootloader supports USART, I2C, SPI, FDCAN and USB-DFU (DS13313 p.22). BOOT0 is tied low and has no external control (pinmap.md §3.2).
@@ -524,7 +528,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 | VBAT PA0 | About 50 Hz, longest sample time 810.5 cycles, one-point calibration. | Slow signal; reservoir needs recovery time; hardware lead advice. | HW-LEAD item 6; DS13313 Table 80 p.164 |
 | USB VBUS | Disable VBUS sensing; force B-session valid. | Device-only port, intentional. | HW-LEAD item 5; RM0468 p.2646, p.2666 |
 | T1 role | Default Follower; firmware can set Leader via 0x1834 bit 14. | Strap default. | HW-LEAD item 4; SNLS654D section 7.4.11 |
-| Rev D | OV_FAULT EXTI input and switched LV output ADC readback planned as safety_ctrl diagnostics. Nets OV_FAULT_MCU and LV_OUT_SENSE; pins still being assigned. | Gives observability the rev C board lacks. | HW-LEAD item 7 |
+| Rev D | OV_FAULT EXTI input (OV_FAULT_MCU = PD5, EXTI5) and switched LV output ADC readback (LV_OUT_SENSE = PA6, ADC12_INP3) per the hardware lead. | Gives observability the rev C board lacks. | HW-LEAD item 7 |
 | VBAT limits | Enable only 11.5-43.0 V; runtime cut below 11.0 V or above 44.0 V; debounce 3 consecutive new median samples by sample_seq (about 60 ms, derived). | Hardware OV comparator is the primary barrier (D11); lowest trip 44.4 V including drift (typ 46.55 V, release 41.23-45.94 V). | DESIGN_NOTE rev C; lead decision |
 | Supervision | IWDG refresh gated only on safety_ctrl program-flow signature and monitor verdict; monitor checks safety_ctrl and can_inv at 100 ms; eth_net and service QM. | A QM hang must not reset the MCU and drop LV. | Lead decision |
 | Fault clear | Service port only by default; separate compile-time mask. | Limits who can clear a latched fault. | Lead decision |
@@ -563,7 +567,7 @@ All items below are decided by the firmware lead. Nothing here buys anything; it
 | D3 | Startup and runtime self-tests | Own self-tests, no X-CUBE-STL: CPU core register and ALU test, flash CRC with the hardware CRC unit (startup full, runtime incremental), RAM March C at startup and incremental runtime test on safety RAM, clock cross-check of HSE against LSI with a timer, plus the existing program-flow signature and RAM_SM_3 inverse copies. Diagnostic coverage is estimated per element in the FMEDA. | No NDA or licence step; mechanisms are standard ISO 26262-5 Annex D techniques. |
 | D4 | FTTI | Design target FTTI = 500 ms for SG "LV feed must be off when it should be off". Budgets: supervision-to-reset about 368 ms (derived), VBAT reaction about 81 ms (derived), both inside 500 ms. VBAT limits are fixed per v1.2 and D11. | No customer FTTI given; 500 ms covers the derived worst cases with margin and is recorded as an assumption to confirm at system level. |
 | D5 | CAN role | The board is a supervisory node, not a motion controller: it sends only Disable (and the enable-state handshake the inverter needs), monitors inverter state and faults, and forwards telemetry. It never sends torque or speed commands. | Smallest command authority; keeps can_inv simple and reviewable. |
-| D6 | Loss of upstream source | On loss of the enabling source (service-port session timeout or, later, CAN host timeout), the board sends Disable and then cuts the LV feed after T_shutdown. It does not rely only on the inverter CAN timeout. | Two independent actions; does not depend on an unverified inverter timeout. |
+| D6 | Loss of upstream source | On loss of the enabling source (service-port session timeout of 30 s, configurable at build time, **UNVERIFIED** against system needs; or, later, CAN host timeout), the board sends Disable and then cuts the LV feed after T_shutdown. It does not rely only on the inverter CAN timeout. | Two independent actions; does not depend on an unverified inverter timeout. |
 | D7 | LV enable sources | v1: service port only (USB CDC or UART3), with an unlock step: `unlock <token>` then `lv on` within 5 s, token held in the CRC-protected config block. CAN and Ethernet cannot enable the feed in v1. Any source can request off. | Least privilege; off is always allowed. |
 | D8 | Bootloader | No custom bootloader in v1. Programming is over SWD only. A signed-image bootloader over USB is a later work package. | Removes a large safety and security surface from v1. |
 | D9 | Inverter fault | `inv_fault_cuts_feed` = true, fixed for v1. | Fail-safe. |
@@ -576,3 +580,32 @@ For the hardware lead (direct contact):
 1. Rev D pins: answered (OV_FAULT_MCU PD5/EXTI5, LV_OUT_SENSE PA6/ADC12_INP3); to be checked against the schematic.
 2. External window watchdog and 3. second series switch: not in rev D, rev E candidates (D1).
 4. OV trip and release worst case answered (v1.4): trip 44.40-49.01 V, release 41.23-45.94 V including TL431A drift; 44.4 V is the lowest trip.
+
+## 24. Interface contracts
+Cross-WP C interfaces for parallel development are frozen in `firmware/contracts/` (`include/`, `stubs/`, `check.sh`, `README.md`).
+
+**Freeze rule:** every header in `firmware/contracts/include/` is frozen. Work packages consume read-only copies and must not edit them locally; any change requires a written proposal to and approval from the firmware lead.
+
+### Headers and ownership
+| Header | Owner / Implementer | Consumers | Summary |
+|---|---|---|---|
+| `osal.h` | WP1 Platform | WP2–WP7 | Sole OSAL header (D2); static-only FreeRTOS-MPU wrapper. |
+| `vbat_telemetry_if.h` | WP3 VBAT | WP6, WP7 | EMA telemetry, VDDA/gain snapshot, one-point calibration (safety median-of-3 stays in WP2 `vbat_if.h`). |
+| `can_inv_if.h` | WP4 CAN | WP6, WP7 (and WP2 via `inverter_if.h`) | Supervisory CAN API (Disable 0x00, Clear Faults 0xFF, EEPROM get); consumes WP1 `bsp_pd2.h` and `bsp_svc.h`. |
+| `eth_if.h` | WP5 Ethernet | WP6, WP7 | DP83TC812 100BASE-T1 link bring-up, role select, MDIO dump only; no LV enable authority. |
+| `service_port_if.h` | WP6 Service Port | WP1/integration, WP7 | Shared USB CDC + UART3 ASCII command table, D7 5 s unlock, D6 30 s session timeout. |
+| `supervision_if.h` | WP7 Supervision | WP4, WP5, WP6 | Task check-in, verdict readback, QM degradation, LEDs (PE5/PE6), static log ring; sits on WP1 `bsp_verdict_q.h`. |
+| `telemetry_if.h` | WP7 Supervision | WP6 (and future WP5 publisher) | Unified read-only system status snapshot across WP1–WP7. |
+
+### Contract decisions (CD-01..CD-11)
+- **CD-01 (`osal.h`):** Opaque static control-block storage sizes (64 words task, 32 words queue/mutex/sem), verified by WP1 `_Static_assert`.
+- **CD-02 (`osal.h`):** Kernel surface restricted to static task/queue/mutex/binary-sem create, delay-until, tick, ISR queue-send/sem-give, and task critical sections (D2).
+- **CD-03 (`vbat_telemetry_if.h`):** One-point VBAT calibration gated to LV off with +/-5 % gain sanity bound (section 9, D11).
+- **CD-04 (`can_inv_if.h`):** Supervisory command surface limited to Disable (0x00), Clear Faults (0xFF when Faulted), and EEPROM get (ReadyToSwitch); torque/velocity commands and EEPROM set are not offered in v1 (D5).
+- **CD-05 (`can_inv_if.h`):** Supported classic CAN bitrates are 125k, 250k, 500k (default), and 1000k bps (16 tq from 80 MHz PLL2Q), changeable only while LV is off (section 14).
+- **CD-06 (`eth_if.h`):** `eth_if_publish_telemetry()` stays in the header and returns `ETH_IF_ERR_UNSUPPORTED` in v1 (section 8, D7).
+- **CD-07 (`service_port_if.h`):** Default D6 service-port session timeout is 30 s (build-time configurable, UNVERIFIED).
+- **CD-08 (`service_port_if.h`):** Static service-port limits: max 24 commands, 128-byte line buffer, 8 tokenized arguments.
+- **CD-09 (`supervision_if.h`):** `can_inv`/`eth_net`/`service` push liveness via `supervision_checkin()`; WP7 polls WP2 `safety_ctrl_sequence()` (ED-25).
+- **CD-10 (`supervision_if.h`):** Static log entries bounded to 96 bytes; secrets and unlock tokens must never be logged.
+- **CD-11 (`telemetry_if.h`):** Safety summary mirrored with plain `uint32_t`/`bool` fields so `firmware/contracts/include/` stays self-contained.
