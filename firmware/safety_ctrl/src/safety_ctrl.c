@@ -1,7 +1,11 @@
+#if defined(SAFETY_CTRL_TEST_HOOKS) && defined(BUILD_PROFILE_RELEASE)
+#error "SAFETY_CTRL_TEST_HOOKS hooks must not be compiled in a RELEASE build"
+#endif
 #include "safety_ctrl.h"
 #include "safety_ctrl_internal.h"
 #include "lv_output_if.h"
 #include "vbat_if.h"
+#include "vbat_telemetry_if.h"
 #include "inverter_if.h"
 #include "revd_if.h"
 #include "iwdg_if.h"
@@ -30,52 +34,68 @@ typedef struct {
     safety_source_t  src;
 } safety_queue_item_t;
 
-typedef struct {
-    uint32_t ts_ms;
-    bool     pass;
-} safety_mon_item_t;
+/* AC-W1-01: Queue carries canonical supervision_verdict_t directly */
+typedef supervision_verdict_t safety_mon_item_t;
 
-static lv_sm_t          s_sm;
-static watchdog_gate_t  s_wg;
-static program_flow_t   s_pf;
-static safety_sm3_u32_t s_seq_sm3;
-static safety_sm3_u32_t s_init_valid_sm3;
-static safety_sm3_u32_t s_last_gpio_chk_ms_sm3;
-static safety_sm3_u32_t s_rt_st_pending_sm3;
-static safety_sm3_u32_t s_rt_st_start_ms_sm3;
-static bool             s_queues_ready;
+/* WP2-L4-01 (DEV-005): Place WP2 static state in WP1 MPU DTCM regions on target
+ * (.safety_ctrl_data at 0x20005000, 2 KB RW for safety_ctrl only;
+ *  .safety_snapshot  at 0x20006400, 512 B RW for safety_ctrl, RO for readers). */
+#ifdef SAFETY_CTRL_TARGET_STM32H7
+#define KDI1_SAFETY_CTRL_DATA __attribute__((section(".safety_ctrl_data")))
+#define KDI1_SAFETY_SNAPSHOT  __attribute__((section(".safety_snapshot")))
+#else
+#define KDI1_SAFETY_CTRL_DATA
+#define KDI1_SAFETY_SNAPSHOT
+#endif
+
+static lv_sm_t          s_sm                     KDI1_SAFETY_CTRL_DATA;
+static watchdog_gate_t  s_wg                     KDI1_SAFETY_CTRL_DATA;
+static program_flow_t   s_pf                     KDI1_SAFETY_CTRL_DATA;
+static safety_sm3_u32_t s_seq_sm3                KDI1_SAFETY_CTRL_DATA;
+static safety_sm3_u32_t s_init_valid_sm3         KDI1_SAFETY_CTRL_DATA;
+static safety_sm3_u32_t s_last_gpio_chk_ms_sm3   KDI1_SAFETY_CTRL_DATA;
+static safety_sm3_u32_t s_rt_st_pending_sm3      KDI1_SAFETY_CTRL_DATA;
+static safety_sm3_u32_t s_rt_st_start_ms_sm3     KDI1_SAFETY_CTRL_DATA;
+static bool                 s_queues_ready           KDI1_SAFETY_CTRL_DATA;
+static bool                 s_sup_bound              KDI1_SAFETY_CTRL_DATA;
+static supervision_handle_t s_sup_handle             KDI1_SAFETY_CTRL_DATA;
+static uint32_t             s_sup_checkin_fail_count KDI1_SAFETY_CTRL_DATA;
 
 /* ED-05 / ED-25: Seqlock-protected double-buffered read-only snapshot. */
-static safety_status_t   s_snap_buf[2];
-static volatile uint32_t s_snap_idx;
-static volatile uint32_t s_snap_seq;
+static safety_status_t   s_snap_buf[2] KDI1_SAFETY_SNAPSHOT;
+static volatile uint32_t s_snap_idx    KDI1_SAFETY_SNAPSHOT;
+static volatile uint32_t s_snap_seq    KDI1_SAFETY_SNAPSHOT;
 
 #ifdef SAFETY_CTRL_TEST_HOOKS
 static bool s_test_snap_tear;
+/* Bounded-loop tests: tear only the first s_test_snap_tear_left consistent-read
+ * attempts, and count the attempts of the last safety_read_snapshot() call. */
+static uint32_t s_test_snap_tear_left;
+static uint32_t s_test_snap_attempts;
 #endif
 
 #ifdef SAFETY_CTRL_USE_FREERTOS
-static StaticQueue_t s_req_q_ctrl;
-static uint8_t       s_req_q_buf[SAFETY_CTRL_QUEUE_DEPTH * sizeof(safety_queue_item_t)];
-static QueueHandle_t s_req_q;
-static StaticQueue_t s_mon_q_ctrl;
-static uint8_t       s_mon_q_buf[SAFETY_CTRL_MON_QUEUE_DEPTH * sizeof(safety_mon_item_t)];
-static QueueHandle_t s_mon_q;
+static QueueHandle_t s_req_q KDI1_SAFETY_CTRL_DATA;
+static QueueHandle_t s_mon_q KDI1_SAFETY_CTRL_DATA;
 #else
-static safety_queue_item_t s_req_ring[SAFETY_CTRL_QUEUE_DEPTH];
-static uint32_t            s_req_head;
-static uint32_t            s_req_tail;
-static uint32_t            s_req_count;
+static safety_queue_item_t s_req_ring[SAFETY_CTRL_QUEUE_DEPTH] KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_req_head                          KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_req_tail                          KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_req_count                         KDI1_SAFETY_CTRL_DATA;
 
-static safety_mon_item_t   s_mon_ring[SAFETY_CTRL_MON_QUEUE_DEPTH];
-static uint32_t            s_mon_head;
-static uint32_t            s_mon_tail;
-static uint32_t            s_mon_count;
+static safety_mon_item_t   s_mon_ring[SAFETY_CTRL_MON_QUEUE_DEPTH] KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_mon_head                              KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_mon_tail                              KDI1_SAFETY_CTRL_DATA;
+static uint32_t            s_mon_count                             KDI1_SAFETY_CTRL_DATA;
 #endif
 
 static void safety_queues_reset(void)
 {
 #ifdef SAFETY_CTRL_USE_FREERTOS
+    static StaticQueue_t s_req_q_ctrl KDI1_SAFETY_CTRL_DATA;
+    static uint8_t       s_req_q_buf[SAFETY_CTRL_QUEUE_DEPTH * sizeof(safety_queue_item_t)] KDI1_SAFETY_CTRL_DATA;
+    static StaticQueue_t s_mon_q_ctrl KDI1_SAFETY_CTRL_DATA;
+    static uint8_t       s_mon_q_buf[SAFETY_CTRL_MON_QUEUE_DEPTH * sizeof(safety_mon_item_t)] KDI1_SAFETY_CTRL_DATA;
     s_req_q = xQueueCreateStatic((UBaseType_t)SAFETY_CTRL_QUEUE_DEPTH,
                                  (UBaseType_t)sizeof(safety_queue_item_t),
                                  s_req_q_buf, &s_req_q_ctrl);
@@ -132,24 +152,26 @@ static bool safety_req_pop(safety_queue_item_t *out_item)
     return got;
 }
 
-static void safety_mon_push(bool pass, uint32_t ts_ms)
+static bool safety_mon_push(const supervision_verdict_t *verdict)
 {
-    const safety_mon_item_t item = { ts_ms, pass };
+    bool ok = false;
 
-    /* ED-27: Depth-4 queue; on queue-full, no special path (150 ms staleness rule fails it) */
-    if (s_queues_ready) {
+    /* ED-27 / AC-W1-01: Depth-4 queue, timeout 0; on queue-full, 150 ms staleness rule fails it */
+    if (s_queues_ready && (verdict != NULL)) {
 #ifdef SAFETY_CTRL_USE_FREERTOS
         if (s_mon_q != NULL) {
-            (void)xQueueSend(s_mon_q, &item, (TickType_t)0);
+            ok = (xQueueSend(s_mon_q, verdict, (TickType_t)0) == pdPASS);
         }
 #else
         if (s_mon_count < SAFETY_CTRL_MON_QUEUE_DEPTH) {
-            s_mon_ring[s_mon_tail] = item;
+            s_mon_ring[s_mon_tail] = *verdict;
             s_mon_tail = (s_mon_tail + 1u) % SAFETY_CTRL_MON_QUEUE_DEPTH;
             s_mon_count++;
+            ok = true;
         }
 #endif
     }
+    return ok;
 }
 
 static bool safety_mon_pop(safety_mon_item_t *out_item)
@@ -189,7 +211,13 @@ static safety_status_t safety_read_snapshot(void)
     uint32_t attempt = 0u;
     bool consistent = false;
 
+#ifdef SAFETY_CTRL_TEST_HOOKS
+    s_test_snap_attempts = 0u;
+#endif
     for (attempt = 0u; attempt < SAFETY_SNAPSHOT_MAX_RETRIES; attempt++) {
+#ifdef SAFETY_CTRL_TEST_HOOKS
+        s_test_snap_attempts++;
+#endif
         const uint32_t seq1 = s_snap_seq;
         SAFETY_DMB();
         if ((seq1 & 1u) == 0u) {
@@ -198,11 +226,15 @@ static safety_status_t safety_read_snapshot(void)
 #ifdef SAFETY_CTRL_TEST_HOOKS
             if (s_test_snap_tear) {
                 s_snap_seq = seq1 + 2u;
+            } else if (s_test_snap_tear_left > 0u) {
+                s_test_snap_tear_left--;
+                s_snap_seq = seq1 + 2u;
+            } else {
+                /* No injected tear on this attempt. */
             }
 #endif
             SAFETY_DMB();
             const uint32_t seq2 = s_snap_seq;
-            /* cppcheck-suppress knownConditionTrueFalse */
             if (seq1 == seq2) {
                 out = copy;
                 consistent = true;
@@ -289,7 +321,7 @@ void safety_ctrl_init(const safety_ctrl_cfg_t *cfg)
 
     /* TSR-01 / ED-11: Preset PD3 latch low before enabling output mode */
     lv_output_init_safe();
-    const bool gpio_ok = lv_output_verify_config(false);
+    const bool gpio_ok = lv_output_verify_config_boot(false);
 
     const bool cfg_ok = lv_sm_init(&s_sm, cfg, now_ms);
     const bool init_valid = cfg_ok && gpio_ok;
@@ -310,6 +342,8 @@ void safety_ctrl_init(const safety_ctrl_cfg_t *cfg)
     s_snap_seq = 0u;
 #ifdef SAFETY_CTRL_TEST_HOOKS
     s_test_snap_tear = false;
+    s_test_snap_tear_left = 0u;
+    s_test_snap_attempts = 0u;
 #endif
     init_snap.state = lv_sm_get_state(&s_sm);
     init_snap.fault_flags = lv_sm_get_fault_flags(&s_sm);
@@ -318,7 +352,28 @@ void safety_ctrl_init(const safety_ctrl_cfg_t *cfg)
     s_snap_buf[0] = init_snap;
     s_snap_buf[1] = init_snap;
     SAFETY_DMB();
+    s_sup_bound = false;
+    s_sup_handle.slot_token = 0u;
+    s_sup_checkin_fail_count = 0u;
     s_queues_ready = true;
+}
+
+safety_bind_status_t safety_ctrl_bind_supervision_handle(supervision_handle_t handle)
+{
+    safety_bind_status_t status = SAFETY_BIND_OK;
+
+    if (osal_scheduler_started()) {
+        status = SAFETY_BIND_ERR_SCHEDULER_STARTED;
+    } else if (handle.slot_token == 0u) {
+        status = SAFETY_BIND_ERR_INVALID_HANDLE;
+    } else if (s_sup_bound) {
+        status = SAFETY_BIND_ERR_ALREADY_BOUND;
+    } else {
+        s_sup_handle = handle;
+        s_sup_bound = true;
+        status = SAFETY_BIND_OK;
+    }
+    return status;
 }
 
 bool safety_ctrl_request(safety_request_t req, safety_source_t src)
@@ -341,10 +396,9 @@ bool safety_ctrl_set_unlock(bool unlocked, safety_source_t src)
     return safety_req_push(unlocked ? SAFETY_REQ_UNLOCK : SAFETY_REQ_LOCK, src);
 }
 
-void safety_ctrl_monitor_result(bool pass)
+bool safety_ctrl_monitor_verdict(const supervision_verdict_t *verdict)
 {
-    /* ED-05 / ED-27: Queue to safety_ctrl (depth 4, zero cross-MPU RAM write) */
-    safety_mon_push(pass, time_if_ms());
+    return safety_mon_push(verdict);
 }
 
 safety_state_t safety_ctrl_get_state(void)
@@ -406,10 +460,19 @@ void safety_ctrl_step(void)
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
         in.revd_available = revd_if_available();
         in.ov_fault_io_ok = true;
-        in.readback_io_ok = true;
+        in.lv_sense_io_ok = false;
+        in.lv_out_valid = false;
+        in.lv_out_mv = 0u;
+        in.lv_sample_seq = 0u;
         if (in.revd_available) {
+            vbat_telemetry_snapshot_t vtel = {0};
             in.ov_fault_io_ok = ov_fault_if_active(&in.ov_fault_active);
-            in.readback_io_ok = revd_if_lv_readback_on(&in.readback_on, &in.readback_valid);
+            if (vbat_telemetry_get(&vtel) == VBAT_TEL_OK) {
+                in.lv_sense_io_ok = true;
+                in.lv_out_valid = vtel.valid && vtel.lv_out_valid;
+                in.lv_out_mv = vtel.lv_out_mv;
+                in.lv_sample_seq = vtel.sample_seq;
+            }
         }
 #endif
 
@@ -425,7 +488,7 @@ void safety_ctrl_step(void)
             if (!safety_mon_pop(&mon_item)) {
                 break;
             }
-            watchdog_gate_record_monitor(&s_wg, mon_item.pass, mon_item.ts_ms);
+            watchdog_gate_record_verdict(&s_wg, &mon_item);
         }
         safety_drain_requests(&in.req, &in.req_src);
 
@@ -465,6 +528,15 @@ void safety_ctrl_step(void)
             /* Gate passed but decimated (< 50 ms), or gate withheld */
         }
 
+        /* Supervision liveness check-in (contracts v1.2): non-blocking, never alters LV SM */
+        if (s_sup_bound) {
+            if (supervision_checkin_safety(s_sup_handle, seq, in.now_ms) != SUPERVISION_OK) {
+                s_sup_checkin_fail_count++;
+            }
+        } else {
+            s_sup_checkin_fail_count++;
+        }
+
         /* Publish RO double-buffered seqlock snapshot OUTSIDE flow signature (ED-23, ED-25) */
         snap.state = lv_sm_get_state(&s_sm);
         snap.fault_flags = lv_sm_get_fault_flags(&s_sm);
@@ -474,6 +546,7 @@ void safety_ctrl_step(void)
         snap.sequence = seq;
         snap.last_cycle_ms = in.now_ms;
         snap.last_monitor_report_ms = wg_out.last_monitor_report_ms;
+        snap.supervision_checkin_fail_count = s_sup_checkin_fail_count;
         snap.vbat_valid = in.vbat_io_ok && in.vbat_valid;
         snap.lv_commanded = lv_sm_get_lv_cmd(&s_sm);
         snap.unlocked = lv_sm_get_unlocked(&s_sm);
@@ -507,4 +580,7 @@ void safety_ctrl_test_corrupt_plaus_sm3(void)       { s_sm.plaus_active_sm3.inv 
 void safety_ctrl_test_inject_invalid_state(void)    { safety_sm3_write(&s_sm.state_sm3, 99u); }
 void safety_ctrl_test_set_snap_seq_odd(bool odd)    { s_snap_seq = odd ? (s_snap_seq | 1u) : (s_snap_seq & ~1u); }
 void safety_ctrl_test_set_snap_tear(bool tear)      { s_test_snap_tear = tear; }
+void safety_ctrl_test_set_snap_tear_left(uint32_t n) { s_test_snap_tear_left = n; }
+void safety_ctrl_test_clear_snap_attempts(void)    { s_test_snap_attempts = 0u; }
+uint32_t safety_ctrl_test_snap_attempts(void)       { return s_test_snap_attempts; }
 #endif

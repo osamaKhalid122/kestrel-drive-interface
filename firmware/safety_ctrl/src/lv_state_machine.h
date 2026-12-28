@@ -23,9 +23,10 @@ typedef struct {
     bool             revd_available;
     bool             ov_fault_io_ok;
     bool             ov_fault_active;
-    bool             readback_io_ok;
-    bool             readback_on;
-    bool             readback_valid;
+    bool             lv_sense_io_ok;
+    bool             lv_out_valid;
+    uint32_t         lv_out_mv;
+    uint32_t         lv_sample_seq;
 #endif
     bool             monitor_fresh_pass;
     bool             supervision_fault;
@@ -59,6 +60,9 @@ typedef struct {
 #if (SAFETY_CTRL_BOARD_REV_D != 0)
     safety_sm3_u32_t  plaus_start_ms_sm3;
     safety_sm3_u32_t  plaus_active_sm3;
+    safety_sm3_u32_t  last_lv_plaus_sm3;
+    safety_sm3_u32_t  last_lv_seq_sm3;
+    safety_sm3_u32_t  last_lv_seq_ms_sm3;
 #endif
     safety_sm3_u32_t  disable_sent_sm3;
     safety_sm3_u32_t  shutdown_timed_out_sm3;

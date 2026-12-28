@@ -20,7 +20,7 @@ add_library(safety_ctrl STATIC
 )
 
 target_include_directories(safety_ctrl
-    PUBLIC  include
+    PUBLIC  include contracts/include
     PRIVATE src
 )
 

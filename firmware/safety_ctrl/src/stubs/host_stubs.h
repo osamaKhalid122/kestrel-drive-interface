@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include "lv_output_regs.h"
 #include "selftest_if.h"
+#include "supervision_if.h"
+#include "vbat_telemetry_if.h"
 
 #define STUB_LV_LOG_CAPACITY (64u)
 
@@ -36,10 +38,22 @@ typedef struct {
     bool              readback_io_ok;
     bool              readback_on;
     bool              readback_valid;
+    vbat_tel_status_t vbat_tel_ret;
+    bool              vbat_tel_valid;
+    uint32_t          lv_out_mv;
+    uint32_t          lv_sample_seq;
+    bool              lv_out_valid;
     bool              ov_fault_io_ok;
     bool              ov_fault_active;
 
-    uint32_t          iwdg_refresh_calls;
+    uint32_t             iwdg_refresh_calls;
+
+    bool                 scheduler_started;
+    supervision_status_t sup_checkin_ret;
+    uint32_t             sup_checkin_calls;
+    supervision_handle_t sup_last_handle;
+    uint32_t             sup_last_seq;
+    uint32_t             sup_last_ms;
 
     lv_gpio_regs_t    gpiod_regs;
     bool              lv_output_state;

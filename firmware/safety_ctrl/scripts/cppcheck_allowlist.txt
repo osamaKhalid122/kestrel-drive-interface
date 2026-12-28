@@ -1,18 +1,75 @@
-# Explicit cppcheck / MISRA allowlist keyed to docs/deviations.md (WP2-FR-04).
-# Format: <DEV-ID> | <relative-path> | <cppcheck-id>
-# Any cppcheck error, warning, or style finding NOT matching an entry below fails scripts/build_host.sh.
-
-# DEV-001: Public library API & register-level HAL helpers (MISRA Rule 8.7 / staticFunction)
-DEV-001 | src/lv_output.c | staticFunction
-DEV-001 | src/lv_output.c | misra-c2012-8.7
-DEV-001 | src/safety_ctrl.c | misra-c2012-8.7
-DEV-001 | src/safety_ctrl_task.c | misra-c2012-8.7
-
-# DEV-003: Target-only MMIO base address integer-to-pointer cast (MISRA Rules 11.4 / 11.6)
-DEV-003 | src/lv_output.c | misra-c2012-11.4
-DEV-003 | src/lv_output.c | misra-c2012-11.6
-
-# DEV-004: Target/FreeRTOS-only and REV_D=1-only macros (MISRA Rule 2.5)
-DEV-004 | include/safety_ctrl.h | misra-c2012-2.5
-DEV-004 | src/lv_output_regs.h | misra-c2012-2.5
-DEV-004 | include/revd_if.h | misra-c2012-2.5
+# Explicit cppcheck / MISRA allowlist keyed to docs/deviations.md (WP2-FR-04 / WP2-FR-12 / WP2-FR-20).
+# Format (strict 4-field fixed-string): DEV-ID | relative_file_path | cppcheck_rule_id | line_number
+#
+# DEV-001 (MISRA C:2012 Rule 8.7): Public library API & host-testable register helpers
+DEV-001 | src/lv_output.c | staticFunction | 16
+DEV-001 | src/lv_output.c | misra-c2012-8.7 | 33
+DEV-001 | src/lv_output.c | misra-c2012-8.7 | 63
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 317
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 414
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 361
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 379
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 409
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 389
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 394
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 399
+DEV-001 | src/safety_ctrl.c | misra-c2012-8.7 | 404
+DEV-001 | src/safety_ctrl_task.c | misra-c2012-8.7 | 13
+DEV-001 | src/safety_ctrl_task.c | staticFunction | 13
+DEV-001 | src/safety_ctrl_task.c | misra-c2012-8.7 | 28
+#
+# DEV-004 (MISRA C:2012 Rule 2.5): Public API, RTOS, REV_D, target register, and frozen contract v1.2 macros
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 32
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 41
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 42
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 56
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 57
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 58
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 59
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 60
+DEV-004 | contracts/include/osal.h | misra-c2012-2.5 | 61
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 55
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 56
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 57
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 73
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 80
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 81
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 82
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 83
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 84
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 85
+DEV-004 | contracts/include/supervision_if.h | misra-c2012-2.5 | 86
+DEV-004 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 34
+DEV-004 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 37
+DEV-004 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 38
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 30
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 31
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 32
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 33
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 34
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 37
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 38
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 39
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 40
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 41
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 42
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 43
+DEV-004 | include/revd_if.h | misra-c2012-2.5 | 44
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 32
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 33
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 34
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 56
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 57
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 58
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 59
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 60
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 61
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 84
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 85
+DEV-004 | include/safety_ctrl.h | misra-c2012-2.5 | 90
+DEV-004 | src/lv_output_regs.h | misra-c2012-2.5 | 18
+DEV-001 | src/lv_output.c | staticFunction | 33
+DEV-003 | src/lv_output.c | misra-c2012-11.4 | 94
+DEV-003 | src/lv_output.c | misra-c2012-11.4 | 118
+DEV-008 | src/safety_ctrl.c | knownConditionTrueFalse | 238
+DEV-004 | contracts/include/bsp_svc.h | misra-c2012-2.5 | 2

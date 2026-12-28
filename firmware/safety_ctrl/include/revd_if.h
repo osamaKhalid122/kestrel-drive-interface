@@ -17,8 +17,10 @@
  *     C52 = 100 nF; uses same longest ADC sample time as PA0 (810.5 cycles, architecture.md
  *     v1.0 & DS13313 Table 80 p.164; WP3 register-code macro TBD).
  *
- * Note: safety_ctrl consumes boolean readback via revd_if_lv_readback_on() and does not
- * perform raw ADC scaling; constants below document the hardware contract for stubs/WP1/WP3.
+ * Note: safety_ctrl does NOT use revd_if_lv_readback_on() (retired by WP3; always reports
+ * invalid). The Rev D LV ratio rule reads V_LV from vbat_telemetry_get() (lv_out_mv,
+ * lv_out_valid, sample_seq) as the interim source per KC-20 / DEV-007; safety_ctrl performs
+ * no raw ADC scaling. Constants below document the hardware contract for stubs/WP1/WP3.
  *
  * CONTRACT (ED-15): Strictly non-blocking (timeout = 0, no mutexes/busy-waits),
  * O(1) bounded WCET, safe from unprivileged task context.
