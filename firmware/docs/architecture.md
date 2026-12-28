@@ -1,4 +1,4 @@
-# Kestrel Drive Interface (KDI-1): firmware architecture (v1.1, ASIL D)
+# Kestrel Drive Interface (KDI-1): firmware architecture (v1.2, ASIL D architecture, not achieved)
 
 Status: finalized proposal. FreeRTOS at 400 MHz on VOS1 and the ISO 26262 ASIL D target are approved by Osama. The ASIL D decomposition, the RTOS certification choice and the remaining product questions in section 23 still need his decision.
 Target: STM32H723VGT6 on the rev C interface board, with rev D changes planned (OV_FAULT input, switched LV output readback; pins not yet assigned). Inputs are pinmap.md and inverter-interface-facts.md in this folder.
@@ -10,6 +10,7 @@ Anything not confirmed by a source is marked **UNVERIFIED**. Numbers I computed 
 |---|---|---|
 | v1.0 | 2026-12-28 | KDI-1 architecture v1.0 (consolidates internal drafts v1-v5). FreeRTOS at 400 MHz / VOS1 approved; ISO 26262 ASIL D target. Safety concept, freedom from interference, supervision, VBAT limits and diagnostics, IWDG window and boot handoff, CAN default and silent start, and the lead decisions from the WP2 design reviews are included. Product and inverter references are generic. |
 | v1.1 | 2026-12-28 | Section 23: architecture decisions D1-D10 made by the firmware lead (decomposition target, RTOS wrapper, own self-tests, FTTI 500 ms target, CAN supervisory role, loss-of-source reaction, service-port-only enable with unlock, no v1 bootloader, inverter fault cuts feed, repo layout). Rev D pins PD5 (OV_FAULT_MCU) and PA6 (LV_OUT_SENSE) from the hardware lead. |
+| v1.2 | 2026-12-28 | D1: rev D is QM, claim "ASIL D architecture, not achieved"; ext_wdg_if moved to REV_E. VBAT runtime cut lowered from 45.5 V to 44.0 V against the confirmed OV trip worst case (45.2-48.1 V). |
 
 ## 1. Role and scope
 The board is the vehicle-side host for one inverter. It:
@@ -154,14 +155,14 @@ lwIP (STABLE-2_2_1 is the current upstream stable tag), with NO_SYS = 0 and its 
   - Rationale: the hardware lead says tens of Hz is enough for this slow battery signal, and a low rate gives the reservoir time to recover between samples.
 - **VBAT limits (lead decision, v3; provisional until the hardware lead confirms the OV tolerance):**
   - Enable is allowed only when 11.5 V <= VBAT <= 43.0 V.
-  - While the feed is on (LV_ENABLING or LV_ON), it is cut to FAULT_OFF when VBAT < 11.0 V or VBAT > 45.5 V.
+  - While the feed is on (LV_ENABLING or LV_ON), it is cut to FAULT_OFF when VBAT < 11.0 V or VBAT > 44.0 V.
   - Debounce: safety_ctrl counts 3 consecutive **new** out-of-range median samples, identified by sample_seq, so repeated reads of the same sample in 1 ms cycles count once.
   - VBAT fault reaction (derivation, UNVERIFIED): worst case the step happens just after a sample. Sample 1 after the step: median still in range. Sample 2: median out of range, debounce count 1. Sample 3: count 2. Sample 4: count 3, fault. That is 4 sample periods x 20 ms = 80 ms, plus up to 1 ms until the next safety_ctrl cycle, so about 81 ms. The earlier 121 ms figure counted the median latency twice.
   - Stale data: if sample_seq does not change for more than 60 ms, that is a VBAT fault (derivation: 3 sample periods).
   - Interface: vbat_if returns {mv, sample_seq, valid}.
-  - Rationale: the limits sit below the rev C hardware OV trip of about 46.5 V and release of about 43.4 V (DESIGN_NOTE rev C), so software acts before the hardware cutoff. The old 11-52 V window reached above the hardware trip, so between about 46.5 V and 52 V software could drive PD3 high while hardware held the feed off. The inverter LV range is 11-52 V ([INV-DOC-2] p.3); the firmware window is deliberately narrower.
+  - Rationale: the hardware OV trip is 46.54 V typical with a worst-case range of 45.2-48.1 V, and release is 43.41 V typical (hardware lead analysis of U8 TL431AQDBZRQ1, R50 100k, R53 5.9k, R57 150k, TI SGLS302G; release worst case pending). The runtime cut of 44.0 V sits 1.2 V (about 2.7 %) below the lowest possible trip, which covers the 1 % divider tolerance and ADC/VREFINT error (accuracy still UNVERIFIED), so software always acts before the hardware cutoff. The enable limit of 43.0 V keeps 1.0 V hysteresis to the runtime cut. The old 11-52 V window reached above the hardware trip, so between about 46.5 V and 52 V software could drive PD3 high while hardware held the feed off. The inverter LV range is 11-52 V ([INV-DOC-2] p.3); the firmware window is deliberately narrower.
   - The limits are compile-time constants. Changing them needs a lead decision.
-- Analog watchdog on ADC1 for a fast over- or under-voltage event, posted to safety_ctrl, set to the runtime cut limits (below 11.0 V, above 45.5 V). Its reaction does not wait for the 50 Hz software filter or the debounce.
+- Analog watchdog on ADC1 for a fast over- or under-voltage event, posted to safety_ctrl, set to the runtime cut limits (below 11.0 V, above 44.0 V). Its reaction does not wait for the 50 Hz software filter or the debounce.
 - Rev D adds a switched LV output readback on an ADC pin with the same divider topology (HW-LEAD item 7). It is sampled the same way, in the same scan. Net name LV_OUT_SENSE; pin still being assigned.
 
 ## 10. Safety concept for ISO 26262 ASIL D
@@ -173,7 +174,7 @@ The safe state of this board is **LV feed off**: PD3 (LV_EN) low, held low by R4
 | ID | Safety goal | Safe state | Notes |
 |---|---|---|---|
 | SG1 | The LV feed shall not be on unless it was explicitly requested and VBAT is inside the enable window 11.5-43.0 V. | LV feed off | Covers unintended enable at boot, after reset, and outside the firmware VBAT window (section 9). |
-| SG2 | The LV feed shall be turned off when a fault that requires it is detected: VBAT outside the runtime limits (below 11.0 V or above 45.5 V), hardware OV cutoff active (rev D), LV switch implausible (rev D), internal diagnostic fault, or loss of supervision. | LV feed off | Which inverter faults cut the feed is still a question for Osama (section 23). |
+| SG2 | The LV feed shall be turned off when a fault that requires it is detected: VBAT outside the runtime limits (below 11.0 V or above 44.0 V), hardware OV cutoff active (rev D), LV switch implausible (rev D), internal diagnostic fault, or loss of supervision. | LV feed off | Which inverter faults cut the feed is still a question for Osama (section 23). |
 | SG3 | An orderly stop shall command the inverter to Disable before the LV feed is removed, unless the fault requires an immediate cut. | LV feed off, after Disable | Disable is 0x019 data 0x00 ([INV-DOC-1], inverter-interface-facts.md, commands). |
 
 The item-level hazard analysis and the FTTI are not available. Section 10.3 uses a proposed budget.
@@ -186,7 +187,7 @@ FSR = functional safety requirement, TSR = technical safety requirement. Modules
 | FSR-01 | After every reset the LV feed shall be off, and firmware shall not enable it without a new explicit request. | bsp_pins, app_lv_sm |
 | FSR-02 | The LV feed shall be enabled only on an explicit request from an allowed source, and only if 11.5 V <= VBAT <= 43.0 V, VBAT is valid, no fault is latched, the unlock policy is satisfied, and monitor has reported pass at least once. | app_lv_sm, svc_vbat, monitor |
 | FSR-03 | A disable request shall send inverter Disable, wait for the inverter to report a non-enabled state or a timeout, then turn the feed off. | app_lv_sm, svc_can_inverter |
-| FSR-04 | A detected safety fault shall turn the feed off and latch FAULT_OFF until an explicit clear from a source in the fault-clear mask (service port only by default), and only when the cause is gone. SELFTEST faults clear only on reset. A runtime VBAT fault is VBAT below 11.0 V or above 45.5 V for 3 consecutive new median samples (by sample_seq), or no new sample for more than 60 ms. | app_lv_sm, svc_vbat |
+| FSR-04 | A detected safety fault shall turn the feed off and latch FAULT_OFF until an explicit clear from a source in the fault-clear mask (service port only by default), and only when the cause is gone. SELFTEST faults clear only on reset. A runtime VBAT fault is VBAT below 11.0 V or above 44.0 V for 3 consecutive new median samples (by sample_seq), or no new sample for more than 60 ms. | app_lv_sm, svc_vbat |
 | FSR-05 | If safety_ctrl, can_inv or monitor stops running correctly, the MCU shall reset, which returns the feed to off. A hang in QM eth_net or service is reported as degradation and does not reset the MCU. | svc_watchdog, monitor, safety_ctrl |
 | TSR-01 | PD3 output latch is written low before PD3 MODER is set to output (pinmap.md section 3.4). PD3 is push-pull, active high. | bsp_pins |
 | TSR-02 | Only safety_ctrl writes PD3. The GPIOD registers are writable only in privileged mode, and the PD3 write runs in the FreeRTOS-MPU privileged SVC gateway owned by WP1, callable only by safety_ctrl (section 11.2). | bsp_pins, bsp_mpu |
@@ -346,7 +347,7 @@ LV_ON       -> SHUTDOWN        on disable request (including a disable requested
                                a non-enabled state or T_shutdown = 2000 ms (UNVERIFIED), then PD3=0
 SHUTDOWN    -> STANDBY_LV_OFF  PD3=0 done
 SHUTDOWN    -> FAULT_OFF       immediate-cut fault overrides SHUTDOWN
-LV_ON       -> FAULT_OFF       VBAT < 11.0 V or > 45.5 V for 3 consecutive new median samples (sample_seq), VBAT invalid,
+LV_ON       -> FAULT_OFF       VBAT < 11.0 V or > 44.0 V for 3 consecutive new median samples (sample_seq), VBAT invalid,
                                OV_FAULT (rev D), LV switch implausible (rev D), internal diagnostic fault,
                                supervision verdict fail, no new VBAT sample for more than 60 ms,
                                inverter fault when inv_fault_cuts_feed is true (compile-time default true until Osama decides)
@@ -355,7 +356,7 @@ FAULT_OFF   -> STANDBY_LV_OFF  only by explicit clear from a source in the fault
 ```
 Other rules:
 - After any reset, including an IWDG reset, the board comes up in SAFE_OFF and **never re-enables the LV feed automatically**.
-- VBAT limits are those in section 9 (enable 11.5-43.0 V, runtime cut below 11.0 V or above 45.5 V, debounce on 3 consecutive new samples by sample_seq, stale sample_seq over 60 ms is a fault). Provisional until the OV tolerance is confirmed.
+- VBAT limits are those in section 9 (enable 11.5-43.0 V, runtime cut below 11.0 V or above 44.0 V, debounce on 3 consecutive new samples by sample_seq, stale sample_seq over 60 ms is a fault). Set against the confirmed OV trip tolerance (lowest trip 45.2 V).
 - **Fault clear:** accepted from the service port only by default. The fault-clear source mask is a compile-time constant, separate from the enable-source mask.
 - **CAN_STB (PD2):** driven low (normal mode) from LV_ENABLING, matching section 14. The TCAN1044 cannot receive normal frames in standby, so telemetry cannot be seen before PD2 is released. PD2 returns to standby in STANDBY_LV_OFF and FAULT_OFF.
 - **Stale upstream commands:** can_inv owns this. It requests disable through the normal request path; safety_ctrl has no host command timeout of its own.
@@ -522,7 +523,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 | USB VBUS | Disable VBUS sensing; force B-session valid. | Device-only port, intentional. | HW-LEAD item 5; RM0468 p.2646, p.2666 |
 | T1 role | Default Follower; firmware can set Leader via 0x1834 bit 14. | Strap default. | HW-LEAD item 4; SNLS654D section 7.4.11 |
 | Rev D | OV_FAULT EXTI input and switched LV output ADC readback planned as safety_ctrl diagnostics. Nets OV_FAULT_MCU and LV_OUT_SENSE; pins still being assigned. | Gives observability the rev C board lacks. | HW-LEAD item 7 |
-| VBAT limits | Enable only 11.5-43.0 V; runtime cut below 11.0 V or above 45.5 V; debounce 3 consecutive new median samples by sample_seq (about 60 ms, derived). Provisional. | Software acts before the hardware OV trip/release of about 46.5/43.4 V. | DESIGN_NOTE rev C; lead decision |
+| VBAT limits | Enable only 11.5-43.0 V; runtime cut below 11.0 V or above 44.0 V; debounce 3 consecutive new median samples by sample_seq (about 60 ms, derived). | Software acts before the lowest worst-case hardware OV trip of 45.2 V (typ 46.54 V, release typ 43.41 V). | DESIGN_NOTE rev C; lead decision |
 | Supervision | IWDG refresh gated only on safety_ctrl program-flow signature and monitor verdict; monitor checks safety_ctrl and can_inv at 100 ms; eth_net and service QM. | A QM hang must not reset the MCU and drop LV. | Lead decision |
 | Fault clear | Service port only by default; separate compile-time mask. | Limits who can clear a latched fault. | Lead decision |
 | Privileged gateway | WP1 owns the FreeRTOS-MPU SVC gateway for lv_output_set() and iwdg_if_refresh(), a can_inv-only PD2 BSRR service, and one GPIOD LCKR lock. | One owner for privileged code; PD2 and PD3 share GPIOD. | Lead decision |
@@ -539,7 +540,7 @@ Each WP is built against the frozen interface headers from WP1. Reviewer checks 
 - ENCODER_POWER limit.
 - inverter internal termination.
 - Rev D pins OV_FAULT_MCU = PD5 (EXTI5, rising, active-high) and LV_OUT_SENSE = PA6 (ADC12_INP3, divider 100k/5.1k) per the hardware lead; not yet checked against the schematic.
-- Hardware OV trip/release tolerance, which the provisional VBAT limits depend on.
+- Hardware OV release worst case (trip answered: 45.2-48.1 V).
 - External window watchdog choice (TPS3850-Q1 or TPS3431-Q1), timing and WDI pin.
 - T_shutdown 2000 ms, T_settle 50 ms, T_plaus 100 ms.
 - IWDG_WINR window value (about 25 ms), until WP1 computes it.
@@ -555,7 +556,7 @@ All items below are decided by the firmware lead. Nothing here buys anything; it
 
 | # | Topic | Decision | Rationale |
 |---|---|---|---|
-| D1 | ASIL D decomposition | Firmware is architected for ASIL B(D) + B(D): element 1 = MCU safety_ctrl path (IWDG, self-tests, LV state machine); element 2 = independent external window watchdog with its own oscillator that forces LV_EN off. WP1 provides a `ext_wdg_if` (WDI toggle from the gated refresh path, optional fault readback) behind REV_D. Requested from the hardware lead: external window watchdog and a second independent series switch with readback. Until both exist in hardware, the safety claim stays "ASIL D architecture, not achieved" (section 10.6). | A single-core MCU cannot reach ASIL D alone; the Q2 D-S short is a single-point fault that only hardware can remove. |
+| D1 | ASIL D decomposition | **Claim: "ASIL D architecture, not achieved". KDI-1 rev D is a QM board with documented safety mechanisms** (hardware lead decision: no external window watchdog and no second series switch in rev D; both are rev E candidates; no FMEDA). Firmware keeps the ASIL D-oriented mechanisms (IWDG gating, self-tests, program flow, RAM_SM_3, LV state machine) and the B(D)+B(D) hooks: WP1 provides a REV_E-gated `ext_wdg_if` stub, compiled out for rev C and rev D. Rev D stuck-on LV_EN diagnostic is the PA6 LV_OUT_SENSE readback. | A single-core MCU cannot reach ASIL D alone, and the Q2 D-S short is a single-point fault that only hardware can remove. |
 | D2 | RTOS certification | Keep FreeRTOS (static allocation, MPU port). All kernel calls go through a thin `osal_*` wrapper limited to the services we use, so a later swap to a certified kernel touches one module. Qualification evidence per ISO 26262-8 clause 12 (software component qualification) is planned in WP8. A certified kernel is an option for Osama, not a dependency. | No purchase; keeps the migration cost bounded. |
 | D3 | Startup and runtime self-tests | Own self-tests, no X-CUBE-STL: CPU core register and ALU test, flash CRC with the hardware CRC unit (startup full, runtime incremental), RAM March C at startup and incremental runtime test on safety RAM, clock cross-check of HSE against LSI with a timer, plus the existing program-flow signature and RAM_SM_3 inverse copies. Diagnostic coverage is estimated per element in the FMEDA. | No NDA or licence step; mechanisms are standard ISO 26262-5 Annex D techniques. |
 | D4 | FTTI | Design target FTTI = 500 ms for SG "LV feed must be off when it should be off". Budgets: supervision-to-reset about 368 ms (derived), VBAT reaction about 81 ms (derived), both inside 500 ms. VBAT limits stay provisional until the OV tolerance is confirmed. | No customer FTTI given; 500 ms covers the derived worst cases with margin and is recorded as an assumption to confirm at system level. |
@@ -570,6 +571,5 @@ Work package order: WP1 Platform, then WP8 Test/CI (includes review item FR-12: 
 
 For the hardware lead (direct contact):
 1. Rev D pins: answered (OV_FAULT_MCU PD5/EXTI5, LV_OUT_SENSE PA6/ADC12_INP3); to be checked against the schematic.
-2. External window watchdog in rev D (TPS3850-Q1 or TPS3431-Q1 candidates, not verified), WDI GPIO and fault readback pin (D1).
-3. Second independent series switch with readback (D1, section 10.6).
-4. Tolerance of the hardware OV trip (about 46.5 V) and release (about 43.4 V).
+2. External window watchdog and 3. second series switch: not in rev D, rev E candidates (D1).
+4. OV trip tolerance answered (45.2-48.1 V worst case, typ 46.54 V); release worst case pending from the hardware lead.
