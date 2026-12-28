@@ -1,0 +1,168 @@
+# KDI-1 WP6 Service Port cppcheck allowlist (WP2-FR-12 fixed-string format)
+#   DEV-ID | relative/file/path | cppcheck-rule-id | line_number
+#
+# Errors and warnings are NEVER allowlisted and always fail scripts/build_host.sh.
+# Every entry maps to a documented deviation in docs/deviations.md.
+# Line numbers are re-keyed whenever sources change (regenerate and re-check).
+
+# DEV-601
+DEV-601 | src/drv_uart.c | unusedFunction | 158
+DEV-601 | src/drv_uart.c | unusedFunction | 164
+DEV-601 | src/drv_uart.c | unusedFunction | 170
+DEV-601 | src/drv_uart.c | unusedFunction | 177
+DEV-601 | src/drv_usb_cdc.c | unusedFunction | 182
+DEV-601 | src/drv_usb_cdc.c | unusedFunction | 188
+DEV-601 | src/drv_usb_cdc.c | unusedFunction | 194
+DEV-601 | src/drv_usb_cdc.c | unusedFunction | 205
+DEV-601 | src/drv_usb_cdc.c | unusedFunction | 217
+DEV-601 | src/service_task.c | unusedFunction | 37
+DEV-601 | src/service_task.c | unusedFunction | 122
+DEV-601 | src/service_task.c | unusedFunction | 132
+DEV-601 | src/service_task.c | unusedFunction | 159
+DEV-601 | src/service_task.c | staticFunction | 43
+DEV-601 | src/service_task.c | staticFunction | 71
+DEV-601 | src/service_task.c | staticFunction | 97
+DEV-601 | src/drv_uart.c | misra-c2012-8.7 | 158
+DEV-601 | src/drv_uart.c | misra-c2012-8.7 | 164
+DEV-601 | src/drv_uart.c | misra-c2012-8.7 | 170
+DEV-601 | src/drv_uart.c | misra-c2012-8.7 | 177
+DEV-601 | src/drv_usb_cdc.c | misra-c2012-8.7 | 182
+DEV-601 | src/drv_usb_cdc.c | misra-c2012-8.7 | 188
+DEV-601 | src/drv_usb_cdc.c | misra-c2012-8.7 | 194
+DEV-601 | src/drv_usb_cdc.c | misra-c2012-8.7 | 205
+DEV-601 | src/drv_usb_cdc.c | misra-c2012-8.7 | 217
+DEV-601 | src/service_task.c | misra-c2012-8.7 | 37
+DEV-601 | src/service_task.c | misra-c2012-8.7 | 132
+
+# DEV-602
+DEV-602 | src/service_task.c | misra-c2012-8.9 | 27
+DEV-602 | src/service_task.c | misra-c2012-8.9 | 28
+
+# DEV-603
+DEV-603 | src/service_hooks_cfg.h | misra-c2012-2.5 | 15
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 46
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 47
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 48
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 51
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 52
+DEV-603 | contracts/frozen/bsp_config_block.h | misra-c2012-2.5 | 53
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 31
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 32
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 33
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 34
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 35
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 40
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 43
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 44
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 45
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 46
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 47
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 48
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 51
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 52
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 53
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 54
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 55
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 56
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 57
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 58
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 59
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 62
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 63
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 64
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 65
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 68
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 69
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 72
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 73
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 74
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 75
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 76
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 77
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 78
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 79
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 80
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 81
+DEV-603 | contracts/frozen/safety_ctrl.h | misra-c2012-2.5 | 82
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 41
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 42
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 43
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 55
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 56
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 57
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 58
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 61
+DEV-603 | contracts/include/can_inv_if.h | misra-c2012-2.5 | 62
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 28
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 29
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 32
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 33
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 36
+DEV-603 | contracts/include/eth_if.h | misra-c2012-2.5 | 39
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 32
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 41
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 42
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 56
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 58
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 59
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 60
+DEV-603 | contracts/include/osal.h | misra-c2012-2.5 | 61
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 55
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 56
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 57
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 58
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 59
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 72
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 73
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 79
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 80
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 81
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 82
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 83
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 84
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 85
+DEV-603 | contracts/include/supervision_if.h | misra-c2012-2.5 | 86
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 39
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 40
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 41
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 42
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 43
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 44
+DEV-603 | contracts/include/telemetry_if.h | misra-c2012-2.5 | 45
+DEV-603 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 34
+DEV-603 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 37
+DEV-603 | contracts/include/vbat_telemetry_if.h | misra-c2012-2.5 | 38
+DEV-603 | src/service_internal.h | misra-c2012-2.5 | 20
+DEV-603 | src/service_internal.h | misra-c2012-2.5 | 23
+DEV-603 | src/service_internal.h | misra-c2012-2.5 | 26
+
+# DEV-605
+DEV-605 | src/service_sha256.c | misra-c2012-8.9 | 16
+
+# DEV-606
+DEV-606 | src/service_task.c | misra-c2012-10.8 | 66
+DEV-606 | src/service_task.c | misra-c2012-11.4 | 50
+DEV-601 | src/service_port.c | unusedFunction | 630
+DEV-601 | src/service_port.c | unusedFunction | 674
+DEV-601 | src/service_port.c | unusedFunction | 690
+DEV-601 | src/service_port.c | unusedFunction | 773
+DEV-601 | src/service_port.c | unusedFunction | 779
+DEV-601 | src/service_port.c | unusedFunction | 785
+DEV-601 | src/service_port.c | unusedFunction | 791
+DEV-601 | src/service_port.c | unusedFunction | 799
+DEV-601 | src/service_port.c | unusedFunction | 807
+DEV-601 | src/service_port.c | unusedFunction | 814
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 630
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 674
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 690
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 773
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 779
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 791
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 799
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 807
+DEV-601 | src/service_port.c | unusedFunction | 828
+DEV-601 | src/service_port.c | unusedFunction | 834
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 828
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 834
+DEV-601 | src/service_port.c | unusedFunction | 822
+DEV-601 | src/service_port.c | misra-c2012-8.7 | 822
