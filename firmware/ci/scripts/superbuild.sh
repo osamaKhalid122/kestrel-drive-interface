@@ -2,7 +2,8 @@
 # Kestrel Drive Interface (KDI-1) - WP8 top-level superbuild driver.
 # Builds cmake/ for host and Cortex-M7, REV_D 0 and 1, RELEASE profile, then writes
 # a stack-usage summary (from *.su) and collects linker .map files into ci/out/super/reports.
-# Heavy builds run under ../../tools/heavy.sh (re-entrant via KDI1_HEAVY_LOCK_HELD).
+# Heavy builds run under ../../tools/heavy.sh, or the verified bundled ci/scripts/heavy.sh
+# when that is absent (re-entrant via KDI1_HEAVY_LOCK_HELD).
 # Exit non-zero if any configure/build fails.
 set -uo pipefail
 CI_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || exit 1
@@ -10,7 +11,15 @@ KDI1_DIR="$(cd -P -- "${CI_DIR}/.." && pwd -P)" || exit 1
 OUT="${KDI1_CI_OUT:-${CI_DIR}/out}"
 SUP="${OUT}/super"
 REP="${SUP}/reports"
-HEAVY="${KDI1_DIR}/tools/heavy.sh"
+if [[ ! -f "${CI_DIR}/scripts/kdi1_heavy_select.sh" ]]; then
+  echo "FAIL superbuild: shared heavy-job selector ci/scripts/kdi1_heavy_select.sh missing" >&2
+  exit 1
+fi
+if ! heavy_sel="$(bash "${CI_DIR}/scripts/kdi1_heavy_select.sh" "${KDI1_DIR}" "${CI_DIR}")"; then
+  echo "FAIL superbuild: ${heavy_sel#* }" >&2
+  exit 1
+fi
+HEAVY="${heavy_sel#* }"
 mkdir -p "${REP}"
 rm -rf "${SUP:?}"/{host,m7}_[01] "${REP:?}"/*
 rc_all=0

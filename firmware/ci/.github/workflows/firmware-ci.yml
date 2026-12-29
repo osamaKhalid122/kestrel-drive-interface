@@ -6,7 +6,7 @@
 # Expected repository layout (architecture D10, firmware/):
 #   firmware/<wp>/scripts/build_host.sh
 #   firmware/contracts/check.sh
-#   firmware/tools/heavy.sh
+#   firmware/tools/heavy.sh (optional: ci/scripts/heavy.sh is the bundled fallback)
 #   firmware/ci/run_local.sh, firmware/ci/docker/Dockerfile
 # Repo flow (Lead ruling): main holds rev D, docs, contracts v1.2 and
 # WP2/WP2.1. Each WP branches from main and is PR-merged into main after

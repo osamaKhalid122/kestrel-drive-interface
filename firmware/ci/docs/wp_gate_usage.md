@@ -71,7 +71,7 @@ The file must exist, and every bound macro listed in it must appear in a test fi
 
 ## Gate fingerprint
 
-`bash ci/scripts/kdi1_gate_fingerprint.sh` prints one sha256. It is the sha256 of the sorted `sha256sum` lines (hash, two spaces, path relative to `ci/`) of every file under `ci/scripts/` except `__pycache__`, plus `ci/run_local.sh`, `ci/docker/Dockerfile` and `ci/.github/workflows/firmware-ci.yml`. The shared gate prints `gate fingerprint: <sha256>` in its header.
+`bash ci/scripts/kdi1_gate_fingerprint.sh` prints one sha256. It is the sha256 of the sorted `sha256sum` lines (hash, two spaces, path relative to `ci/`) of every file under `ci/scripts/` except `__pycache__`, every file under `ci/hook_defines/`, plus `ci/run_local.sh`, `ci/docker/Dockerfile` and `ci/.github/workflows/firmware-ci.yml`. The shared gate prints `gate fingerprint: <sha256>` in its header.
 
 ## Reverse DEV marker
 
