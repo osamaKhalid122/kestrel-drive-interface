@@ -15,8 +15,10 @@
 # Base image pinned by digest: the multi-arch index digest of debian:trixie-slim,
 # read from the public Docker Hub registry API (Docker-Content-Digest) on 2026-12-28.
 # Debian package versions are only guaranteed while the trixie archive (or snapshot)
-# still serves them. libnewlib-arm-none-eabi is not installed explicitly; it arrives
-# only as a dependency of gcc-arm-none-eabi, which needs it to link M7 images.
+# still serves them.
+# libnewlib-arm-none-eabi is installed explicitly and pinned. It is only a
+# Recommends of gcc-arm-none-eabi, so --no-install-recommends leaves it out.
+# Without it, arm-none-eabi-gcc cannot find newlib headers such as string.h.
 # Unity 2.7.0 is vendored inside each WP tree (tests/unity), so it is not
 # installed here. CMock is not used by any WP yet (Phase B decision).
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
@@ -29,6 +31,7 @@ RUN apt-get update \
       gcc=4:14.2.0-1 \
       gcc-14=14.2.0-19 \
       gcc-arm-none-eabi=15:14.2.rel1-1 \
+      libnewlib-arm-none-eabi=4.5.0.20241231-1 \
       binutils-arm-none-eabi=2.44-3+23+b1 \
       cppcheck=2.17.1-2 \
       clang-tidy-19=1:19.1.7-3+b1 \
@@ -50,6 +53,7 @@ RUN apt-get update \
 # Fail the image build if any pinned tool reports an unexpected version.
 RUN set -eu; \
     arm-none-eabi-gcc --version | head -n1 | grep -F '14.2.1' ; \
+    test -f /usr/lib/arm-none-eabi/include/string.h ; \
     gcc --version | head -n1 | grep -F '14.2.0' ; \
     cppcheck --version | grep -F 'Cppcheck 2.17.1' ; \
     test -f /usr/lib/x86_64-linux-gnu/cppcheck/addons/misra.py ; \
