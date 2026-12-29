@@ -9,9 +9,9 @@
 
 ## 1. Scope & Interpretation
 
-This project is a **vehicle-side host/interface controller board** that mates with the the motor inverter (11-52 V LV supply) through its 20-pin low-voltage (LV) connector. It is **not** a replica of the the motor inverter's internal high-voltage power stage or internal control board (those internals are not publicly documented). This board provides:
+This project is a **vehicle-side host/interface controller board** that mates with the motor inverter (11-52 V LV supply) through its 20-pin low-voltage (LV) connector. It is **not** a replica of the motor inverter's internal high-voltage power stage or internal control board (those internals are not publicly documented). This board provides:
 
-- Automotive 12 V / 24 V wide-input power conditioning and protected `+LV_IN` feed to the the motor inverter (11-52 V LV supply).
+- Automotive 12 V / 24 V wide-input power conditioning and protected `+LV_IN` feed to the motor inverter (11-52 V LV supply).
 - Dual vehicle-to-inverter communications: **CAN FD** (backward compatible with classic CAN) and **100BASE-T1 Automotive Ethernet**.
 - Protected MCU access to `EXT_GPIO_0/1/2`.
 - Low-impedance ESD-protected pass-through for the motor resolver/encoder pairs, `ENCODER_POWER` (5 V), and external PT100/PT1000 RTD (`EXT_RTD_P/N`).
@@ -25,7 +25,7 @@ This project is a **vehicle-side host/interface controller board** that mates wi
 flowchart LR
     subgraph PWR["1. Power Input & Protection (9–36 V nom, 60 V max)"]
         J1["J1: 12V/24V Input<br/>5.08mm Terminal"] --> F1["F1: 5A 63V Fuse"]
-        F1 --> D1["D1: 5.0SMDJ36A<br/>5kW TVS"]
+        F1 --> D1["D1: 5.0SMDJ36CA<br/>5kW TVS"]
         F1 --> U1["U1: LM74700-Q1<br/>+ Q1 100V NMOS<br/>Ideal Diode"]
         U1 --> VBAT["VBAT_PROT"]
         VBAT --> Q2["Q2: NCE01P18K High-Side<br/>(LV_EN, Default OFF)"] --> F2["F2: 3A 63V Fuse"] --> LVOUT["+LV_IN_INV<br/>(11–52V, 0.5–1.5A)"]
@@ -50,7 +50,7 @@ flowchart LR
         U4 -- "FDCAN1 (PD0/PD1)" --> U5["U5: TCAN1044V-Q1<br/>8Mbps CAN FD"]
         U5 --> L3["L3: ACT45B-510 CMC<br/>+ Split 120R (J5) + ESD"]
         U4 -- "RMII + MDIO<br/>(50MHz from PHY)" --> U6["U6: DP83TC812R-Q1<br/>100BASE-T1 PHY"]
-        U6 --> L4["L4: ACT1210L-201 CMC<br/>+ 100nF + CM Term + ESD"]
+        U6 --> L4["L4: DLW32MH201XK2L CMC<br/>+ 100nF + CM Term + ESD"]
         L4 -- "0R (default)" --> J2
         L4 -. "0R DNP (Rev 3)" .-> J6["J6: Aux 100BASE-T1 (DNP)"]
     end
@@ -59,7 +59,7 @@ flowchart LR
         LVOUT --> J2["J2: 20-Pin LV Header<br/>1:1 to Hirose LF13WBRB-20SD"]
         L3 --> J2
         U4 -- "1k + ESD" --> J2
-        J2 <-- "Resolver/Encoder,<br/>5V Enc Pwr, RTD" --> J3["J3: 10-Pin Motor<br/>Sensor Header + ESD"]
+        J2 <-- "Resolver/Encoder,<br/>5V Enc Pwr, RTD" --> J3["J3: 12-Pin Motor<br/>Sensor Header + ESD"]
     end
 ```
 
@@ -68,8 +68,8 @@ flowchart LR
 ## 3. Key Architectural Decisions
 
 ### 3.1 12 V / 24 V Provision, Centrally Suppressed Load Dump, Switchable `LV_EN` & `VBAT_SENSE`
-- **Wide-input front end:** Accepts either a **12 V** (9–16 V) or **24 V** (18–32 V) vehicle system on `J1` through a 60 V-rated front end (`F1` 5 A fuse + `5.0SMDJ36A` 5 kW SMC TVS clamping at 58.1 V max + `LM74700QDBVRQ1` ideal diode + 150 V N-MOSFET `BSC093N15NS5` (C454270)).
-- **Load-dump assumption (ISO 16750-2):** An **unsuppressed 24 V load dump (Pulse 5a, 151–202 V)** exceeds 60–100 V semiconductor ratings (`TPS54360` 60 V, `LM74700-Q1` 65 V, `BSC093N15NS5` 150 V). This design explicitly assumes a **centrally suppressed load dump (Pulse 5b, clamped <= 35–45 V at the vehicle alternator/bus)**, with `5.0SMDJ36A` (5 kW SMC, 36 V standoff) handling residual transients up to 58.1 V.
+- **Wide-input front end:** Accepts either a **12 V** (9–16 V) or **24 V** (18–32 V) vehicle system on `J1` through a 60 V-rated front end (`F1` 5 A fuse + bidirectional `5.0SMDJ36CA` 5 kW SMC TVS clamping at 58.1 V max + `LM74700QDBVRQ1` ideal diode + 150 V N-MOSFET `BSC093N15NS5` (C454270)).
+- **Load-dump assumption (ISO 16750-2):** An **unsuppressed 24 V load dump (Pulse 5a, 151–202 V)** exceeds 60–100 V semiconductor ratings (`TPS54360` 60 V, `LM74700-Q1` 65 V, `BSC093N15NS5` 150 V). This design explicitly assumes a **centrally suppressed load dump (Pulse 5b, clamped <= 35–45 V at the vehicle alternator/bus)**, with `5.0SMDJ36CA` (5 kW SMC, ±36 V standoff) handling residual transients up to 58.1 V.
 - **Switchable inverter LV feed (`LV_EN`, default OFF):** `VBAT_PROT` feeds `+LV_IN_INV` (pins 1 & 18) through high-side −100 V / −18 A P-MOSFET `Q2` (`NCE01P18K`, `C115990`, TO-252-2, gate clamped at 12 V via `BZT52C12` `D15`) driven by `2N7002` `Q3` from MCU `PD3` (`LV_EN`, 100 kΩ pull-down `R49` -> **OFF at boot**), followed by dedicated 3 A fuse `F2`.
 - **`VBAT_SENSE` ADC monitoring:** `VBAT_PROT` is divided by `100 kΩ / 5.1 kΩ` (`R45/R46`, gain 0.0485 -> 0.58 V @ 12 V, 1.16 V @ 24 V, 2.91 V @ 60 V max), RC-filtered (`C47` 100 nF), and dual-Schottky clamped to `+3V3`/`GND` (`BAT54S` `D16`) into STM32H723 `PA0` (`ADC1_INP16`).
 - **Why no separate regulated 12 V / 24 V output rails:** The the motor inverter's own LV input natively supports **11 V to 52 V** at 0.5–1.5 A (Datasheet Rev 3 p. 4; Docs Rel 1.5 §2.3.4), covering both 12 V lead-acid and 24 V/48 V vehicle architectures directly. Adding a regulated buck-boost stage to generate fixed 12 V or 24 V outputs would add cost, heat, board area, and a failure mode for zero functional gain. All on-board logic runs from `+5V` (`TPS54360DDAR`, 4.5–60 V in) and `+3V3` (`TPS562201DDCR`).
@@ -82,13 +82,13 @@ flowchart LR
 - Per Datasheet Rev 3 (p. 5) and Docs Rel 1.5 (§2.3.1), HVIL is **daisy-chained internally across the five Amphenol `PL00X-301` HV connectors** and **does not route through the 20-pin LV connector**. No HVIL pins exist on `LF13WBRB-20SD`, so HVIL is not wired on this LV board.
 
 ### 3.4 Chassis Grounding
-- Datasheet Rev 3 (p. 4) notes that the the motor inverter (11-52 V LV supply) LV ground has a *"weak parallel RC connection from LV ground to the chassis."* This board mirrors that practice with a **1 MΩ (`R1`) // 4.7 nF 100 V (`C5`)** network between `CHASSIS_GND` (tied to the 4× M3 mounting holes `H1–H4`, USB-C shield, motor-sensor shield pin `J3.10`, and 100BASE-T1 CM termination) and digital `GND`, plus a DNP 0 Ω direct-tie option (`R2`).
+- Datasheet Rev 3 (p. 4) notes that the motor inverter (11-52 V LV supply) LV ground has a *"weak parallel RC connection from LV ground to the chassis."* This board mirrors that practice with a **1 MΩ (`R1`) // 4.7 nF 100 V (`C5`)** network between `CHASSIS_GND` (tied to the 4× M3 mounting holes `H1–H4`, USB-C shield, motor-sensor shield pin `J3.11`, and 100BASE-T1 CM termination) and digital `GND`, plus a DNP 0 Ω direct-tie option (`R2`).
 
 ---
 
 ## 4. Key Parts Table (JLCPCB / LCSC Stock Verified 2026-12-28)
 
-Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
+Full populated BOM with every passive is exported in `fab/kdi1_jlcpcb_bom.csv` (77 lines, 166 populated components).
 
 | Ref | Function | MPN | Package | LCSC | Class | Stock (2026-12-28) | Alternate |
 |---|---|---|---|---|---|---:|---|
@@ -97,20 +97,21 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 | U5 | CAN FD Transceiver (8 Mbps, 3.3 V VIO) | `TCAN1044VDRQ1` | SOIC-8 | **C1852061** | Extended | 20,067 | `TJA1044GT/3` (C22387352, stock 21,237; pin-compatible) |
 | U1 | Automotive Ideal Diode Controller (3.2–65 V) | `LM74700QDBVRQ1` | SOT-23-6 | **C2941042** | Extended | 5,535 | `LM74700DBVR` (non-Q1 pin-compatible) |
 | Q1 | Reverse-Polarity N-MOSFET (150 V, 87 A, 9.3 mΩ) | `BSC093N15NS5` | PG-TDSON-8 (`TDSON-8-1`) | **C454270** | Extended | 8,740 | `BSC190N15NS3G` (C114175) |
-| Q2 | High-Side LV Switch P-MOSFET (−100 V, −18 A, 120 mΩ) | `NCE01P18K` | TO-252-2 | **C115990** | Extended | 5,015 | `IRFR9120N` (C5342378) |
+| Q2 | High-Side LV Switch P-MOSFET (−100 V, −18 A, 100 mΩ max @ −10 V) | `NCE01P18K` | TO-252-2 | **C115990** | Extended | 5,015 | `IRFR9120N` (C5342378) |
 | Q3 | LV Switch Gate Driver N-MOSFET (60 V) | `2N7002` | SOT-23 | **C8545** | **Basic** | 4,281,949 | `2N7002K` (C414015, stock 2M) |
 | D15 | P-MOSFET Gate Clamp Zener (12 V, 500 mW) | `BZT52C12` | SOD-123 | **C2932744** | Extended | 395,129 | `BZT52C12S` (C19077447) |
 | D16 | `VBAT_SENSE` ADC Schottky Clamp | `BAT54S` | SOT-23 | **C7420333** | Extended | 838,010 | `BAT54S` (C408389, stock 834k) |
 | R15, R16 | CAN Split Termination (62 Ω, 1 W, 2512) | `FRC2512J620 TS` | 2512 | **C2960732** | Extended | In stock | Any 2512 60.4 Ω / 62 Ω 1 W resistor |
-| U2 | Wide-Input Buck (4.5–60 V -> 5.0 V @ 3.5 A) | `TPS54360DDAR` | SOIC-8-EP | **C44377** | Extended | 32,735 | `LMR36520FADDAR` (C1858395, stock 146; respin) |
+| U2 | Wide-Input Buck (4.5–60 V -> 5.0 V @ 3.5 A, 360 kHz) | `TPS54360DDAR` | SOIC-8-EP | **C44377** | Extended | 32,735 | `LMR36520FADDAR` (C1858395, stock 146; respin) |
 | U3 | 5 V -> 3.3 V Sync Buck (2 A) | `TPS562201DDCR` | TSOT-23-6 | **C90061** | Extended | 612,960 | `AMS1117-3.3` (C6186, Basic, 823k; LDO respin) |
-| D1 | Automotive Load-Dump TVS (36 V, 5 kW) | `5.0SMDJ36A` | SMC | **C284074** | Extended | 11,486 | `SMDJ36A` (C438164, 3 kW, stock 8,784) |
-| D2 | Buck Catch Diode (60 V, 5 A Schottky) | `SS510B-13-F` | SMC | **C7420368** | Extended | 104,181 | `SS510BQ-13-F` (C460781, AEC-Q101, stock 15,335) |
-| L1 | 5 V Buck Inductor (8.2 µH, 3.45 A) | `SWPA8040S8R2MT` | SMD 8×8 mm | **C84610** | Extended | 1,331 | `SRP7028A-8R2M` (C2041815, 4 A, stock 153) |
+| D1 | Automotive Load-Dump TVS (bidirectional, ±36 V, 5 kW) | `5.0SMDJ36CA` | SMC | **C152050** | Extended | 8,020 (2026-12-29) | `SMDJ36CA/TR13` (C310126) |
+| D2 | Buck Catch Diode (100 V, 5 A Schottky) | `SS510B` | SMB | **C7420368** | Extended | 547,940 (2026-12-29) | `SS510` (C65010) |
+| L1 | 5 V Buck Inductor (15 µH, 6.25 A Irms / 10 A Isat) | `SRP1038A-150M` | SMD 10×10 mm | **C780183** | Extended | 150 (2026-12-29) | `FXL1040-150-M` (C475916) |
 | L2 | 3.3 V Buck Inductor (3.3 µH, 3 A) | `FTC252012S3R3MBCA` | 1008 | **C5832373** | Extended | 224,820 | Any 3.3 µH >= 3 A Isat 1008 molded inductor |
 | L3 | CAN FD Common-Mode Choke (51 µH) | `ACT45B-510-2P-TL003` | 4.5×3.2 mm | **C76584** | Extended | 51,410 | `ACT1210-510-2P-TL00` (C95572, stock 20,823) |
-| L4 | 100BASE-T1 Common-Mode Choke (200 µH) | `ACT1210L-201-2P-TL00` | 3.2×2.5 mm | **C131444** | Extended | 12,535 | `DLW32MH201XK2L` (C883600, stock 4,930; TI Table 9-2) |
-| D3, D5–D10 | Automotive Dual ESD (36 V, 8.6 pF) | `PESD2CANFD36LT-QR` | SOT-23 | **C7327370** | Extended | 332,692 | `PESD2CAN` (C2687131, 24 V, stock 552,626) |
+| L4 | 100BASE-T1 Common-Mode Choke (200 µH) | `DLW32MH201XK2L` | 3.2×2.5 mm | **C883600** | Extended | 4,930 (2026-12-29) | `ACT1210L-201-2P-TL00` (C131444) |
+| D3, D7–D10 | Automotive Dual ESD (36 V, 8.6 pF) | `PESD2CANFD36LT-QR` | SOT-23 | **C7327370** | Extended | 332,692 | `PESD2CAN` (C2687131, 24 V, stock 552,626) |
+| D5, D6, D18 | 3.3 V Bidirectional TVS | `PESD3V3S1BA` | SOD-323 | **C7472904** | Extended | 390,560 (2026-12-29) | `SMF3.3A` (C283866; ⚠ not a drop-in: SMF package (not SOD-323) and "A" suffix is unidirectional in SMF naming; verify footprint and polarity before use) |
 | D4 | 100BASE-T1 ESD Diode | `PESD2ETH1G-TR` | SOT-23 (TO-236AB) | **C2594873** | Extended | 1,620 | `PESD2ETH-XR(TP)` (C54194964, stock 4,492); `PESD2ETH1GT-QR` (C20235764, no EasyEDA FP) |
 | U7 | USB 2.0 ESD Protection | `USBLC6-2SC6` | SOT-23-6 | **C2827654** | Extended | 197,731 | `USBLC6-2SC6` (C2687116, stock 134,639) |
 | Y1, Y2 | 25 MHz Crystal (12 pF, ±10 ppm) | `X322525MOB4SI` | SMD 3225 | **C9006** | **Basic** | 227,267 | `X322525MSB4SI` (C13740, stock 252,677) |
@@ -119,9 +120,13 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 | F2 | the motor inverter (11-52 V LV supply) `+LV_IN` Fuse (3 A, 63 V) | `12H1300C` | 1206 | **C182445** | Extended | 103,180 | Littelfuse `0466003.NR` |
 | J1 | 12 V / 24 V Power Input Terminal (18 A) | `WJ500V-5.08-2P` | 5.08 mm 2P | **C8465** | Extended | 253,265 | `XY2500V-D-5.08-2P` (C505788, stock 91,044) |
 | J2 | the motor inverter (11-52 V LV supply) LV Harness Header (20-pin, 8.5 A) | `430452000` | Micro-Fit 3.0 2×10 | **C485576** | Extended | 516 | Molex `43045-2012` (vertical) |
-| J3 | Motor-Sensor Pass-Through Header (10-pin) | `430451000` | Micro-Fit 3.0 2×5 | **C122421** | Extended | 4,114 | Molex `43045-1012` (vertical) |
+| J3 | Motor-Sensor Pass-Through Header (12-pin) | `430451200` | Micro-Fit 3.0 2×6 | **C277636** | Extended | 4,745 (2026-12-29) | Molex `43045-1212` (vertical) |
 | J7 | USB-C Service Receptacle (16-pin) | `TYPE-C-31-M-12` | SMD USB-C | **C165948** | Extended | 193,486 | Standard 16P USB 2.0 Type-C |
 | J4 | ARM Cortex SWD Debug Header | `PZ127VS-12-10-H10-A38` | 1.27 mm 2×5 | **C2935458** | Extended | 77,175 | Any 2×5 1.27 mm Cortex debug header |
+
+**5 V buck switching frequency:** `U2` (`TPS54360DDAR`) runs at **360 kHz**. Its `RT/CLK` pin (pin 4) is tied to `GND` through `R5` = **270 kΩ** (`0603WAF2703T5E`, `C22965`). Per TI SLVSBB4G §7.3.9, Equation 8 (p. 16), `f_sw (kHz) = 92417 / RT (kΩ)^0.991` = 92417 / 270^0.991 = **359.97 kHz**. Inverting Equation 7, `RT (kΩ) = 101756 / f_sw (kHz)^1.008`, gives 359.5 kHz.
+
+**Q2 part verification (2026-12-29):** LCSC [C115990](https://www.lcsc.com/product-detail/C115990.html) is NCE **`NCE01P18K`**, a P-channel −100 V, −18 A TO-252-2L MOSFET (4,990 in stock on LCSC). NCE datasheet v2.0: pins are **1 = G, 2 = D/tab, 3 = S**, matching `Q2` on `Package_TO_SOT_SMD:TO-252-2`; VDS −100 V covers the 58.1 V TVS clamp; ID −18 A (−12 A at TC = 100 °C) covers the 0.5–1.5 A load and the 3 A `F2` fuse; RDS(on) ≤ 120 mΩ at VGS = −4.5 V and ≤ 100 mΩ at −10 V, VGS limit ±20 V, threshold −1 to −3 V. With `Q3` on, `R47`/`R48` (10 kΩ each) give VGS ≈ −4.5 V at 9 V input, and `D15` clamps VGS to about −12 V; with `Q3` off, `R47` holds VGS at 0 V.
 
 *Basic passives used throughout: 100 nF 50 V (`C14663`), 47 µF 10 V (`C96123`), 10 nF 50 V (`C57112`), 6.8 nF 50 V (`C1631`), 0 Ω (`C21189`), 22 Ω (`C23345`), 330 Ω (`C23138`), 1 kΩ (`C21190`), 2.2 kΩ (`C4190`), 5.1 kΩ (`C23186`), 10 kΩ (`C25804`), 13 kΩ (`C22797`), 100 kΩ (`C25803`), 1 MΩ (`C22935`).*
 
@@ -133,11 +138,11 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 |---|---|---|---:|---:|---|
 | `VBAT_RAW` / `VBAT_PROT` | Vehicle 12 V or 24 V via J1, F1 (5 A), D1, U1+Q1 | 9–36 V (60 V abs max) | 5.0 A (fused) | 0.7–1.8 A @ 12 V / 0.6–1.65 A @ 24 V | Reverse polarity & 5 kW load-dump protected |
 | `+LV_IN_INV` | `VBAT_PROT` via F2 (3 A) | 11–36 V (inverter accepts 11–52 V) | 3.0 A (fused) | 0.5–1.5 A | Feeds the motor inverter (11-52 V LV supply) LV pins 1 & 18 directly |
-| `+5V` | U2 (`TPS54360DDAR`, 600 kHz, 8.2 µH) | 5.004 V (`53.6k/10.2k`) | 3.5 A | ~0.35 A (U3 in + TCAN1044V 70 mA peak) | ~88–92% eff.; ~0.18 A from 12 V / ~0.09 A from 24 V |
+| `+5V` | U2 (`TPS54360DDAR`, 360 kHz, 15 µH) | 5.004 V (`53.6k/10.2k`) | 3.5 A | ~0.35 A (U3 in + TCAN1044V 70 mA peak) | ~88–92% eff.; ~0.18 A from 12 V / ~0.09 A from 24 V |
 | `+3V3` | U3 (`TPS562201DDCR`, 580 kHz, 3.3 µH) | 3.318 V (`33.2k/10.0k`) | 2.0 A | ~0.35 A (STM32H723 ~200 mA + DP83TC812 ~75 mA + LEDs/VIO ~40 mA) | >5× thermal & current headroom |
 | `VDDA_MCU` | `+3V3` via FB1 (600 Ω @ 100 MHz) | 3.3 V | 1.3 A bead | <15 mA | Clean analog/VREF+ supply for STM32H723 |
 | `VDDA_PHY` / `VDDMAC_PHY` | `+3V3` via FB2 / FB3 (600 Ω @ 100 MHz) | 3.3 V | 1.3 A bead | ~75 mA total (230 mW typ per TI SNLS654D) | Separate ferrite isolation per TI Table 9-1 |
-| `ENCODER_PWR_5V` | Pass-through from the motor inverter (11-52 V LV supply) pin 19 | 5.0 V (inverter-supplied) | Pass-through | External motor encoder | Decoupled (100 nF) + ESD protected on J3.9 |
+| `ENCODER_PWR_5V` / `ENCODER_PWR_5V_OUT` | Pass-through from the motor inverter (11-52 V LV supply) pin 19 through `F3` (500 mA 33 V PTC) | 5.0 V (inverter-supplied) | Pass-through | External motor encoder | Decoupled by `C46` (100 nF) on J3.9; TVS `D22` on `ENCODER_PWR_5V` |
 
 ---
 
@@ -152,7 +157,7 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 
 ## 7. the motor inverter (11-52 V LV supply) 20-Pin LV Pin Mapping (Docs Rel 1.5 §2.3.4)
 
-`J2` (`43045-2000`, 2×10 Micro-Fit 3.0) maps **1-to-1** to the Hirose `LF13WBRB-20SD` receptacle on the the motor inverter (11-52 V LV supply) (mating cable plug `LF13WBP-20P` or `LF13WBLP-20P`):
+`J2` (`43045-2000`, 2×10 Micro-Fit 3.0) maps **1-to-1** to the Hirose `LF13WBRB-20SD` receptacle on the motor inverter (11-52 V LV supply) (mating cable plug `LF13WBP-20P` or `LF13WBLP-20P`):
 
 | Pin | the motor inverter (11-52 V LV supply) Signal (Docs §2.3.4) | Included Harness Color / Twisted Pair | Interface Board Net | Destination |
 |---:|---|---|---|---|
@@ -174,14 +179,14 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 | 16 | `EXT_RTD_N` | Green-Brown (White-Green/Green-Brown) | `EXT_RTD_N` | Sheet 7: Pass-through to `J3.8` + ESD `D10` |
 | 17 | `RESOLVER_COS_N / ENCODER_A_N` | Blue-Red (Pink-Gray/Blue-Red) | `RES_COS_N_ENC_A_N` | Sheet 7: Pass-through to `J3.4` + ESD `D8` |
 | 18 | `+LV_IN` | White-Yellow (White-Yellow/Brown-Yellow) | `+LV_IN_INV` | Protected 12 V/24 V feed via F2 (3 A) |
-| 19 | `ENCODER_POWER` (5 V) | Brown-Yellow (White-Yellow/Brown-Yellow) | `ENCODER_PWR_5V` | Sheet 7: Pass-through to `J3.9` + 100 nF + ESD `D6` |
+| 19 | `ENCODER_POWER` (5 V) | Brown-Yellow (White-Yellow/Brown-Yellow) | `ENCODER_PWR_5V` → `F3` → `ENCODER_PWR_5V_OUT` | Sheet 7: Pass-through to `J3.9` + 100 nF `C46`; TVS `D22` before `F3` |
 | 20 | `RESOLVER_EXC_N / ENCODER_Z_N` | Gray-Brown (White-Gray/Gray-Brown) | `RES_EXC_N_ENC_Z_N` | Sheet 7: Pass-through to `J3.2` + ESD `D7` |
 
 ---
 
 ## 8. CAN FD & 100BASE-T1 Engineering Notes
 
-- **Classic CAN vs. CAN FD & J1939 Discrepancy:** the inverter vendor Docs Rel 1.5 (§1.3) and `avalanche.dbc` use **standard 11-bit classic CAN IDs** (e.g., `0x019` command packet, `0x202` DC current limit, `0x31C` external RTD). Although the the inverter vendor product page mentions J1939, the published firmware documentation only implements standard 11-bit IDs and does not state a CAN bitrate or CAN FD mode. Using STM32H723 `FDCAN1` + `TCAN1044VDRQ1` (8 Mbps CAN FD, 3.3 V VIO) is **100% backward compatible** with classic CAN 2.0A (11-bit), classic 2.0B (29-bit J1939), and CAN FD if future firmware enables it.
+- **Classic CAN vs. CAN FD & J1939 Discrepancy:** the inverter vendor Docs Rel 1.5 (§1.3) and `avalanche.dbc` use **standard 11-bit classic CAN IDs** (e.g., `0x019` command packet, `0x202` DC current limit, `0x31C` external RTD). Although the inverter vendor product page mentions J1939, the published firmware documentation only implements standard 11-bit IDs and does not state a CAN bitrate or CAN FD mode. Using STM32H723 `FDCAN1` + `TCAN1044VDRQ1` (8 Mbps CAN FD, 3.3 V VIO) is **100% backward compatible** with classic CAN 2.0A (11-bit), classic 2.0B (29-bit J1939), and CAN FD if future firmware enables it.
 - **CAN Bus Fault Protection & Split Termination:** `PESD2CANFD36LT-QR` (`D3`, C7327370) clamps at **47 V max**, giving **11 V margin** below `TCAN1044VDRQ1`'s **±58 V** bus-fault absolute maximum rating (TI SLLSF17D §6.1). Split termination uses **2512 1 W** `62 Ω` resistors (`R15`, `R16`, C2960732; 124 Ω total, within ISO 11898-2 118–130 Ω) + `4.7 nF 100 V` (`C33`), selectable via jumper `J5`, to withstand sustained 24 V bus-short heating (~2.4 W fault stress) far better than small 0603/1206 legs.
 - **100BASE-T1 Clocking & Straps:** `DP83TC812RRHARQ1` is strapped to **RMII Leader Mode** (`MAC[2:0] = 011` via 2.49 kΩ pull-ups `R24`/`R25` on `RX_D0`/`RX_D1`, per TI SNLS654D Tables 7-19, 7-20, 7-24). Driven by a 25 MHz crystal (`Y2`), the PHY automatically outputs the **50 MHz RMII reference clock on Pin 23 (`RX_D3`)** into STM32H723 `PA1` (`ETH_RMII_REF_CLK`) through a 22 Ω series damping resistor (`R17`).
 - **100BASE-T1 Leader/Follower & Layout:** `LED_0` (pin 35) defaults to **100BASE-T1 Follower** (internal pulldown, `R26` DNP) and is software-overrideable to Leader via MDIO register `0x1834[14]` (TI SNLS654D §7.4.11.1). During PCB layout, keep **no copper/plane under CMC `L4`** per TI SNLS654D §9.2.1.1 and route `MDI_BUS_P/N` as a 100 Ω differential pair.
@@ -190,10 +195,10 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 
 ## 9. Assumptions (Unverified in Public the inverter vendor Docs)
 
-1. **`EXT_GPIO_0/1/2` electrical levels:** the inverter vendor Docs Rel 1.5 names pins 4, 5, and 11 as `EXT_GPIO_0/1/2` without publishing voltage thresholds or direction. Assumed 3.3 V logic; protected with 1 kΩ series current-limiting resistors (`R34–R36`) and bidirectional ESD clamps (`D5`, `D6`) to guard STM32H723 pins `PE2–PE4`.
-2. **the motor inverter (11-52 V LV supply) internal CAN termination & bitrate:** Docs Rel 1.5 does not state whether the the motor inverter (11-52 V LV supply) has an internal 120 Ω terminator or fixed bitrate. Jumper `J5` makes board-side termination configurable, and STM32H723 `FDCAN1` bitrate is firmware-configurable.
-3. **100BASE-T1 Master/Slave role of the motor inverter (11-52 V LV supply):** Docs Rel 1.5 does not specify whether the the motor inverter (11-52 V LV supply) boots as 100BASE-T1 Leader or Follower. Our PHY defaults to Follower with MDIO software override (`0x1834[14]`) and a DNP hardware Leader strap (`R26`), so either role works without a board respin.
-4. **`ENCODER_POWER` (Pin 19) direction:** Assumed sourced by the the motor inverter (11-52 V LV supply) (5 V) and passed through directly to motor connector `J3.9` with local 100 nF decoupling and ESD protection (not tied to the board's own `+5V` rail to prevent rail contention).
+1. **`EXT_GPIO_0/1/2` electrical levels:** the inverter vendor Docs Rel 1.5 names pins 4, 5, and 11 as `EXT_GPIO_0/1/2` without publishing voltage thresholds or direction. Assumed 3.3 V logic; protected with 1 kΩ series current-limiting resistors (`R34–R36`) and bidirectional 3.3 V TVS clamps (`D5`, `D6`, `D18`) plus `BAT54S` clamps (`D19`–`D21`) to guard STM32H723 pins `PE2–PE4`.
+2. **the motor inverter (11-52 V LV supply) internal CAN termination & bitrate:** Docs Rel 1.5 does not state whether the motor inverter (11-52 V LV supply) has an internal 120 Ω terminator or fixed bitrate. Jumper `J5` makes board-side termination configurable, and STM32H723 `FDCAN1` bitrate is firmware-configurable.
+3. **100BASE-T1 Master/Slave role of the motor inverter (11-52 V LV supply):** Docs Rel 1.5 does not specify whether the motor inverter (11-52 V LV supply) boots as 100BASE-T1 Leader or Follower. Our PHY defaults to Follower with MDIO software override (`0x1834[14]`) and a DNP hardware Leader strap (`R26`), so either role works without a board respin.
+4. **`ENCODER_POWER` (Pin 19) direction:** Assumed sourced by the motor inverter (11-52 V LV supply) (5 V) and passed through directly to motor connector `J3.9` through `F3` (500 mA 33 V PTC), with local 100 nF decoupling (`C46`) and TVS protection (`D22`) (not tied to the board's own `+5V` rail to prevent rail contention).
 5. **USB-C service port power:** Configured as USB 2.0 Device-only (5.1 kΩ CC1/CC2 pull-downs) for diagnostics/flashing; board power comes from `J1` (12 V/24 V), not USB `VBUS`.
 
 ---
@@ -207,6 +212,9 @@ Full 68-line BOM with every passive is exported in `kdi1_bom.csv`.
 - Texas Instruments `TCAN1044-Q1` Datasheet (SLLSF17D, Rev March 2025): `https://www.ti.com/lit/ds/symlink/tcan1044-q1.pdf`
 - Texas Instruments `LM74700-Q1` Datasheet (SNOSD17G, Rev Dec 2020): `https://www.ti.com/lit/ds/symlink/lm74700-q1.pdf`
 - Texas Instruments `TPS54360` Datasheet (SLVSBB4G, Rev June 2018): `https://www.ti.com/lit/ds/symlink/tps54360.pdf`
+- LCSC `C115990` / NCE `NCE01P18K` datasheet v2.0: https://www.lcsc.com/product-detail/C115990.html ; https://datasheet.lcsc.com/datasheet/pdf/9b478d86a7f944b6bdc94d64667ac51a.pdf?productCode=C115990
+- HRO `TYPE-C-31-M-12` drawing (LCSC `C165948`): https://datasheet.lcsc.com/datasheet/pdf/9e56b777c022540fcce7c7f67825f55e.pdf?productCode=C165948
+- Corrected §4 parts, LCSC listings checked 2026-12-29: https://www.lcsc.com/product-detail/C277636.html (`J3`), https://www.lcsc.com/product-detail/C780183.html (`L1`), https://www.lcsc.com/product-detail/C152050.html (`D1`), https://www.lcsc.com/product-detail/C883600.html (`L4`), https://www.lcsc.com/product-detail/C7420368.html (`D2`), https://www.lcsc.com/product-detail/C7472904.html (`D5`, `D6`, `D18`)
 - Texas Instruments `TPS562201 / TPS562208` Datasheet (SLVSD91D, Rev Sept 2024): `https://www.ti.com/lit/ds/symlink/tps562201.pdf`
 
 
@@ -231,9 +239,9 @@ All **5 board-killers (B1–B5)**, **10 should-fixes (M1–M10)**, and **6 nice-
 | ID | Sheet | Rev B Fix & Datasheet / LCSC Verification |
 |---|---|---|
 | **M1** | 01 | Replaced unidirectional `5.0SMDJ36A` with bidirectional **`5.0SMDJ36CA` (`C152050`, SMC, ±36 V standoff, 58.1 V clamp, 5 kW, stock 8,020; alt `SMDJ36CA/TR13` `C310126`, stock 24,571)**. Reverse battery up to −36 V is now blocked cleanly by `U1`/`Q1` without blowing `F1`. |
-| **M2** | 01 | Replaced incomplete SO-8L `SQJ461EP` with **`NCE01P18K` (`C115990`, TO-252-2, −100 V, −18 A, 120 mΩ @ −10 V, stock 5,015; alt `IRFR9120N` `C5342378`, stock 1,783)** on complete 3-pin `Q_PMOS_GDS` (1:G, 2:D/Tab, 3:S). Zero unconnected pads. |
+| **M2** | 01 | Replaced incomplete SO-8L `SQJ461EP` with **`NCE01P18K` (`C115990`, TO-252-2, −100 V, −18 A, 100 mΩ max @ −10 V / 120 mΩ max @ −4.5 V, stock 5,015; alt `IRFR9120N` `C5342378`, stock 1,783)** on complete 3-pin `Q_PMOS_GDS` (1:G, 2:D/Tab, 3:S). Zero unconnected pads. |
 | **M3** | 01 | Upgraded `R48` (10 kΩ) from 0603 (0.1 W) to **1206 250 mW `1206W4F1002T5E` (`C17902`, JLCPCB Basic, stock 1,607,076)**. Peak dissipation at 58.1 V = 212 mW (< 250 mW); steady-state max at 47.0 V OV cutoff = `(47-12)^2 / 10k = 122.5 mW` (< 50% derating). |
-| **M4** | 01, 02 | Upgraded `D2` to **100 V 5 A Schottky `SS510B` (`C7420368`, SMB, stock 550,212; alt `SS510` `C65010`, stock 266,395)** and `Q2` to **−100 V `NCE01P18K`** (42 V margin above 58.1 V clamp). Added **hardware 47.05 V overvoltage cutoff** (`U8` TI AEC-Q100 `TL431AQDBZRQ1` `C97741`, stock 14,590, alt `C105255`, pinout 1=K, 2=REF, 3=A per TI SGLS302G p. 3; `R50=100k`, `R53=5.6k` -> `V_OV = 2.495 × (1 + 100/5.6) = 47.05 V` -> `Q6` `MMBT3906` `C7420354` -> `Q5` `2N7002` `C8545` clamps `LV_EN_G` to <0.01 V via `R51=10k`), guaranteeing `+LV_IN_INV` disconnects 5.0 V below the motor inverter's 52 V LV max. |
+| **M4** | 01, 02 | Upgraded `D2` to **100 V 5 A Schottky `SS510B` (`C7420368`, SMB, stock 550,212; alt `SS510` `C65010`, stock 266,395)** and `Q2` to **−100 V `NCE01P18K`** (41.9 V margin above 58.1 V clamp). Added **hardware 47.05 V overvoltage cutoff** (`U8` TI AEC-Q100 `TL431AQDBZRQ1` `C97741`, stock 14,590, alt `C105255`, pinout 1=K, 2=REF, 3=A per TI SGLS302G p. 3; `R50=100k`, `R53=5.6k` -> `V_OV = 2.495 × (1 + 100/5.6) = 47.05 V` -> `Q6` `MMBT3906` `C7420354` -> `Q5` `2N7002` `C8545` clamps `LV_EN_G` to <0.01 V via `R51=10k`), guaranteeing `+LV_IN_INV` disconnects 5.0 V below the motor inverter's 52 V LV max. *(Superseded values: current design uses `R53` = 5.9 kΩ (`C23071`); see Rev C rB-M1 and "Hardware OV Cutoff".)* |
 | **M5** | 01 | Replaced `IRFR120N` (210 mΩ) with **Infineon `BSC093N15NS5` (`C454270`, PG-TDSON-8 `TDSON-8-1`, 150 V, 9.3 mΩ, 87 A, stock 8,740; alt `BSC190N15NS3G` `C114175`)** with all 5 pins connected (1–3:S, 4:G, 5:D). Dissipation at 3 A drops from 1.9–3.6 W to **84 mW**. |
 | **M6** | 05 | Added **100 Ω 1% series resistor `R52` (`0603WAF1000T5E`, `C22775`, Basic)** between `Y2.1`/`C41` (`PHY_XI_XTAL`) and `U6.5` (`PHY_XI`) per TI SNLS654D Table 5-1. |
 | **M7** | 08 | Buffered `D14`/`R44` (`ETH_LNK_GRN`) with a high-Z **`2N7002` (`Q4`, `C8545`, Basic, `Q_NMOS_GSD`)** gated by `PHY_LED0`. Populating `R26` (2.49 kΩ Leader strap) now sees zero LED DC loading. |
@@ -245,7 +253,7 @@ All **5 board-killers (B1–B5)**, **10 should-fixes (M1–M10)**, and **6 nice-
 
 | ID | Sheet | Rev B Implementation |
 |---|---|---|
-| **R1** | 02 | Lowered `TPS54360` `f_sw` from 600 kHz to **360 kHz** via `R5` = **270 kΩ (`0603WAF2703T5E`, `C22965`, stock 251,449)**: `f_sw = (101756 / 270)^(1/1.008) = 360 kHz`, giving `t_on(58.1 V) = 239 ns` (vs 135 ns typ min). Increased `L1` to **15 µH 3 A RMS / 4 A Isat `FXL0630-150-M` (`C177243`, stock 122,007; alt `SWPA8040S150MT` `C16853`)** (`ΔI_L ≈ 0.85 A` at 36 V, 24% of 3.5 A max). Existing `R8=13k / C11=6.8nF / C12=39pF` compensation with `2 × 47 µF` caps maintains >55° phase margin at 360 kHz. |
+| **R1** | 02 | Lowered `TPS54360` `f_sw` from 600 kHz to **360 kHz** via `R5` = **270 kΩ (`0603WAF2703T5E`, `C22965`, stock 251,449)**: `f_sw = (101756 / 270)^(1/1.008) = 360 kHz`, giving `t_on(58.1 V) = 239 ns` (vs 135 ns typ min). Increased `L1` to **15 µH 3 A RMS / 4 A Isat `FXL0630-150-M` (`C177243`, stock 122,007; alt `SWPA8040S150MT` `C16853`)** (`ΔI_L ≈ 0.85 A` at 36 V, 24% of 3.5 A max). Existing `R8=13k / C11=6.8nF / C12=39pF` compensation with `2 × 47 µF` caps maintains >55° phase margin at 360 kHz. *(Superseded inductor: current `L1` is Bourns `SRP1038A-150M` (`C780183`, 15 µH); see Rev C rB-R1.)* |
 | **R2** | 05 | Added **2.2 µF bulk capacitors `C48` and `C49` (`CL10A225KP8NNNC`, `C1607`)** on `VDDA_PHY` and `VDDMAC_PHY`. |
 | **R3** | 04 | Tied `R14` (10 kΩ) from `CAN_STB` to **`+3V3`** so `TCAN1044V` powers up in Standby until firmware drives `PD2` LOW. |
 | **R4** | 08 | Kept **22 Ω** (`R39, R40`, Basic `C23345`) on USB D+/D− as standard EMI damping / series tuning pads (can be stuffed 0 Ω `C21189` on bring-up if eye margin favors it). |
@@ -356,13 +364,13 @@ All **5 board-killers (B1–B5)**, **10 should-fixes (M1–M10)**, and **6 nice-
 - **25 MHz Crystals**: `Y1` (`HSE_IN`/`HSE_OUT`) directly North of `U4.12/13` with load caps `C28/C29` and adjacent GND vias; `Y2` directly East of `U6.4/5`.
 
 ### Rev D BOM & Verified JLCPCB CPL
-- **BOM (`kdi1_bom.csv` & `fab/kdi1_jlcpcb_bom.csv`)**: 175 components total — 170 populated with verified LCSC part numbers (including Rev D additions `C51=C57112`, `C52=C14663`, `D23=C7420333`, `R58/R60=C25803`, `R59=C22807`, `R61=C23186`, all JLCPCB Basic except `D23`) and 5 DNP (`R2, R26, R32, R33, J6`) explicitly marked `DNP`.
+- **BOM (`fab/kdi1_jlcpcb_bom.csv`)**: 175 components total — 166 populated with verified LCSC part numbers (including Rev D additions `C51=C57112`, `C52=C14663`, `D23=C7420333`, `R58/R60=C25803`, `R59=C22807`, `R61=C23186`, all JLCPCB Basic except `D23`), excluding 5 DNP (`R2, R26, R32, R33, J6`, marked DNP in the schematic and PCB) and 4 mounting holes (`H1–H4`).
 - **CPL (`fab/kdi1_jlcpcb_cpl.csv`)**: 161 top-side SMD placements (excludes 5 DNP, 5 TH `J1/J2/J3/J5/J8`, and 4 mounting holes `H1–H4`). Generated using the EasyEDA pad-fit verified table `/home/box/agent-data/pcb/assistant-2/kdi1-cpl/rotation_table.csv` (Mid Y = Y-up):
   - **Applied origin offsets**: `Q2` (TO-252, `C115990`, `dx = -1.843 mm`), `J7` (USB-C, `C165948`, `dy = -1.571 mm` KiCad / `+1.571 mm` CPL Mid Y).
   - **Flagged for JLCPCB DFM placement preview before ordering**:
     - `D4` (`PESD2ETH1G-TR`, `C2594873`, SOT-23): **VERIFIED at `180°`** (`0.0 mm` offset) via EasyEDA pad-fit (`TO-236AB_L2.9-W1.3-P0.95-LS2.3-BR`; matches verified `D23`).
-    - `D23` (`BAT54S`, `C7420333`, SOT-23) and Rev D 0603 passives `C51, C52, R58–R61`: **UNVERIFIED** (set to `180°` for `D23` and `0°` for 0603).
-    - `J7` (`TYPE-C-31-M-12`, `C165948`): pad-fit verified `0°` (community DB lists `180°`); double-check in JLCPCB preview.
+    - `D23` (`BAT54S`, `C7420333`, SOT-23) and Rev D 0603 passives `C51, C52, R58–R61`: **VERIFIED via EasyEDA pad-fit** (`180°` for `D23` and `0°` for 0603; see `fab/cpl_flags.txt`).
+    - `J7` (`TYPE-C-31-M-12`, `C165948`): **VERIFIED at `0°`**, correction 0°; see "J7 USB-C CPL Rotation" below.
     - Also inspect `Q2`, `U3` (`180°` `-BR`) vs `U1/U7` (`270°` `-BL`), `Q1`, and `J4` in JLCPCB preview.
 
 ### Current DRC Status & Handoff for Cleanup / Review
@@ -442,7 +450,7 @@ Verified against JLCPCB's published capabilities (`https://jlcpcb.com/capabiliti
 - `fab/kdi1_gerbers.zip` — 16 files: all 4 copper layers (`F.Cu, In1.Cu, In2.Cu, B.Cu`), solder masks, solder pastes, silkscreens, `Edge.Cuts`, separate `kdi1-PTH.drl` and `kdi1-NPTH.drl` Excellon drills, `kdi1-PTH-drl_map.pdf`, `kdi1-NPTH-drl_map.pdf`, and `kdi1-job.gbrjob` (unpacked copies also in `fab/gerbers/`).
 - `fab/kdi1_jlcpcb_bom.csv` — 166 populated components across 77 unique BOM lines (`Comment, Designator, Footprint, LCSC Part #`), excluding 5 DNP parts (`J6, R2, R26, R32, R33`), mechanical mounting holes (`H1–H4`), and any blank-LCSC rows (R2).
 - `fab/kdi1_jlcpcb_cpl.csv` — 161 top-side SMD placements with verified EasyEDA rotation & offset corrections from `kdi1_rotation_table.csv` (this folder).
-- `fab/cpl_flags.txt` — placement preview flags: `D4` (`PESD2ETH1G-TR`, `C2594873`) **verified 180°** via EasyEDA pad-fit (M2), `D23` verified 180°, `C51, C52, R58–R61` verified 0°; `J7` remains flagged at 0° (pad-fit, `+1.571 mm` Mid Y) vs community DB 180°. No placed SMD part lacks a rotation row.
+- `fab/cpl_flags.txt` — placement preview flags: `D4` (`PESD2ETH1G-TR`, `C2594873`) **verified 180°** via EasyEDA pad-fit (M2), `D23` verified 180°, `C51, C52, R58–R61` verified 0°; `J7` **verified 0°** (pad-fit, `+1.571 mm` Mid Y). No placed SMD part lacks a rotation row.
 - `fab/kdi1_layers.pdf` — 6-page multipage PDF (`F.Cu, In1.Cu, In2.Cu, B.Cu, F.Silkscreen, Edge.Cuts`).
 - `fab/kdi1_3d_top.png`, `fab/kdi1_3d_bottom.png` — 1600×1100 headless 3D renders.
 
@@ -510,18 +518,29 @@ Every 100BASE-T1 segment pair and stub pair is matched to **`≤ 0.34 mm`** (wel
 
 | Ref | MPN | LCSC | Stock Note (2026-12-28) | Alternate (from §4 / Verified) |
 |---|---|---|---|---|
-| **Q2** | `AOD4185` (P-CH 40V 40A TO-252) | **C115990** | EasyEDA API earlier reported **356**; live LCSC page reported **4,992** — re-check before ordering | Verify pin-compatible TO-252 P-CH ≥40V/40A if stock dips |
+| **Q2** | `NCE01P18K` (P-CH −100 V, −18 A, TO-252-2) | **C115990** | EasyEDA API earlier reported **356**; live LCSC page reported **4,992** on 2026-12-28 and **4,990** on 2026-12-29 — re-check before ordering | `IRFR9120N` (**C5342378**), as listed in §4 and the schematic |
 | **U6** | `DP83TC812RRHARQ1` (100BASE-T1 PHY) | **C3225810** | Live LCSC stock **374** — low-volume single-source automotive PHY; reserve early | `DP83TC812S-Q1` / authorized distributor (TI, Mouser, DigiKey) if LCSC depletes |
-| **L1** | 15 µH power inductor | **C780183** | Live LCSC stock **157** — low stock | **`FXL1040-150-M` (`C475916`)**, live LCSC stock **13,815** (already named in §4) |
+| **L1** | `SRP1038A-150M` (15 µH power inductor) | **C780183** | Live LCSC stock **157** — low stock | **`FXL1040-150-M` (`C475916`)**, live LCSC stock **13,815** (already named in §4) |
 
 #### Post-Respin Verification Results
 - **ERC (`erc_final.json`):** **0 errors, 0 warnings**.
 - **DRC (`drc_final.json`):** **0 errors, 0 unconnected, 0 schematic parity issues, 3 warnings** (only the 3 waived `J7` `silk_edge_clearance` warnings).
 
+### J7 USB-C CPL Rotation
+
+**`J7` (`TYPE-C-31-M-12`, `C165948`): CPL rotation = 0°, correction = 0°.** The existing `fab/kdi1_jlcpcb_cpl.csv` row `J7,62.5000mm,-69.4290mm,Top,0` is correct and unchanged.
+
+- **KiCad:** `Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12` is on top at (62.50, 71.00) mm, rotation 0°. The signal pads are on the −Y side (y = 66.955 mm); the mating opening faces the bottom board edge (y = 75.00 mm).
+- **Datasheet:** HRO TYPE-C-31-M-12 drawing, [LCSC copy](https://datasheet.lcsc.com/datasheet/pdf/9e56b777c022540fcce7c7f67825f55e.pdf?productCode=C165948), "RECOMMEND P.C.B LAYOUT (COMPONENT SIDE)": signal pads at the top and PCB edge at the bottom. Left to right the pads are A1/B12, A4/B9, B8, A5, B7, A6, A7, B6, A8, B5, B4/A9, B1/A12. `A1` is therefore the leftmost signal pad, as in KiCad and EasyEDA.
+- **LCSC/EasyEDA:** The saved EasyEDA footprint for C165948, `USB-C_SMD-TYPE-C-31-M-12_1` (https://easyeda.com/api/products/C165948/components?version=6.4.19.5; JLCEDA/EasyEDA Official Library), retrieved 2026-12-28, has the same pad order. The eight individual signal pads A5–A8 and B5–B8 match the current PCB exactly at 0° (RMS 0.000 mm), and the combined A1/B12, A4/B9, B4/A9 and B1/A12 pads are on the same sides. EasyEDA's origin is 1.571 mm toward the signal pads, giving CPL Y = −(71.000 − 1.571) = −69.429 mm. Rotating 180° at the same CPL position gives an RMS error of 5.453 mm and would turn the opening inward.
+- **Conflicting source:** The generic footprint-pattern rule in the [community JLCKicadTools rotation table](https://github.com/matthewlai/JLCKicadTools/blob/master/jlc_kicad_tools/cpl_rotations_db.csv) gives 180° for this footprint (rechecked 2026-12-29). It is overridden by the part-specific pad comparison, which agrees with the Hardware Review Rev D2 check.
+- JLCPCB's online placement preview was not used for this check; the orientation is resolved from the data above.
+
 ### Open Items Before Ordering
-1. Inspect `D4`, `D23`, `J7`, `C51/C52/R58–R61`, `Q2`, `U3`, `U4`, and `U6` in JLCPCB's interactive placement preview (see `fab/cpl_flags.txt`).
-2. Vendor-name scrub is complete at source level (see Pre-Review Finishing Pass Summary); `rg` over the project, `fab/` and unzipped Gerbers returns no matches.
-3. Submit to Hardware Review for production compliance sign-off.
+1. **Partially closed — JLCPCB placement preview.** **J7 rotation is CLOSED:** CPL 0°, no correction (see "J7 USB-C CPL Rotation"); still glance at `J7` (0°) and `D4` (180°) in the JLCPCB preview at order time and recheck live stock (L1 SRP1038A-150M had 150 pcs on 2026-12-29). Still inspect `D4`, `D23`, `C51/C52/R58–R61`, `Q2`, `U3`, `U4`, and `U6` in JLCPCB's interactive placement preview as the standard order-time check (see `fab/cpl_flags.txt`).
+2. **Closed — Vendor-name scrub:** complete at source level (see Pre-Review Finishing Pass Summary); `rg` over the project, `fab/` and unzipped Gerbers returns no matches.
+3. **Closed — Hardware Review sign-off:** **PASS on 2026-12-28 (PKT)** for the KDI-1 Rev D respin (JLCPCB 4-layer, `JLC04161H-7628`): 0 blockers, 0 must-fix, 1 recommended (confirm live JLCPCB stock and glance at the placement preview at order time).
+4. **Pending re-review of this change — Hardware Review:** documentation changes of 2026-12-29 (Q2 stock watch list, §4 parts table and other design-note corrections, J7 rotation documentation). The 2026-12-28 PASS applies to the design before these changes.
 
 
 ---
@@ -691,7 +710,7 @@ KDI-1 (Kestrel Drive Interface) rev D is the vehicle-side interface board for th
 | 14 | Hardware OV cutoff | `U8` TL431A with `R57` hysteresis. Worst case at 25 °C: trip 45.02–48.11 V, release 41.85–45.05 V, minimum hysteresis 2.97 V. | See the "Hardware OV Cutoff: Worst-Case Release" section above. The documented trip minimum of 45.2 V assumed `I_REF` = 2 µA. With `I_REF` = 0 it is 45.02 V. The trip stays ≥ 3.89 V below 52 V, and the release stays ≥ 9.85 V above the 32 V top of the 24 V normal range (assumed). | Sweep the J1 input up and down on the bench and record the trip and release points on `+LV_IN_INV`. |
 | 15 | `L1` 5 V buck inductor | Bourns `SRP1038A-150M` (`C780183`, AEC-Q200) has **low stock** (382 on 2026-12-28). The alternate is `FXL1040-150-M` (`C475916`), which is **not AEC-Q200**. | `SRP1038A-150M` is rated 6.25 A Irms / 10 A Isat. The alternate is rated 6.5 A Irms / 7.0 A Isat. | Check stock at order time. If the alternate is used, confirm its footprint fit and that AEC-Q200 is not required. |
 | 16 | `U6` PHY stock | `DP83TC812RRHARQ1` (`C3225810`) had stock of about **374** on 2026-12-28. | This is low stock for a single-source PHY. The listed alternate, `TJA1101B`, needs a PCB respin. | Check stock at order time. |
-| 17 | CPL rotations | `D23` is **verified at 180°** (EasyEDA pad-fit for C7420333). `D4` (swapped to `PESD2ETH1G-TR`, `C2594873`) is **verified at 180°** (EasyEDA pad-fit for `TO-236AB_L2.9-W1.3-P0.95-LS2.3-BR`). `J7` is placed at **0°** (pad-fit, `+1.571 mm` Mid Y), while the community database says 180°. Check `J7` and spot-check `D4`, `D23`, `Q2`, `U3`, `U4`, `U6`, `Q1` and `J4` in JLCPCB's placement preview. | `D4` swapped to C2594873 so EasyEDA pad-fit resolves cleanly. The `J7` sources conflict. See `fab/cpl_flags.txt`. | Open JLCPCB's placement preview before ordering and confirm `J7` orientation and edge alignment. |
+| 17 | CPL rotations | `D23` is **verified at 180°** (EasyEDA pad-fit for C7420333). `D4` (swapped to `PESD2ETH1G-TR`, `C2594873`) is **verified at 180°** (EasyEDA pad-fit for `TO-236AB_L2.9-W1.3-P0.95-LS2.3-BR`). `J7` is **verified at 0°** (pad-fit, `+1.571 mm` Mid Y). Spot-check `D4`, `D23`, `Q2`, `U3`, `U4`, `U6`, `Q1` and `J4` in JLCPCB's placement preview. | `D4` swapped to C2594873 so EasyEDA pad-fit resolves cleanly. `J7` orientation matches the HRO drawing and the C165948 EasyEDA footprint; see "J7 USB-C CPL Rotation". | Open JLCPCB's placement preview before ordering as the standard final check. |
 | 18 | `J7` silkscreen DRC warnings | The 3 `silk_edge_clearance` warnings on `J7` (0.04 mm from Edge.Cuts) are **waived**. | `J7` is an edge-mounted USB-C connector, and JLCPCB clips silkscreen at the board outline. | Confirm in the Gerber view that no functional marking is lost. |
 | 19 | Stackup and impedance | Stackup `JLC04161H-7628`, 4 layers, 1.6 mm. Impedance widths (width/gap): USB 90 Ω 0.233/0.155 mm, 100BASE-T1 100 Ω 0.172/0.155 mm, CAN 120 Ω 0.150/0.300 mm. | These are the locked layout constraints, referenced to the solid In1 GND plane. Sources: JLCPCB PCB capabilities and JLCPCB controlled-impedance stackups. | Order with JLCPCB impedance control for this stackup, and compare the widths against JLCPCB's impedance calculator for JLC04161H-7628. |
 | 20 | RMII trace lengths | The rerouted RMII signals are not length-matched. The maximum skew against `REF_CLK` is +20.74 mm on `RXD1` (about 125 ps). | At 50 MHz the clock period is 20 ns, so the skew is under 0.7 % of the period. The timing margin is more than 10×. | Check RMII timing at bring-up, and run an Ethernet throughput and error test. |
