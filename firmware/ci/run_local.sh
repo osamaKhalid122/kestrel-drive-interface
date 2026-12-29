@@ -27,7 +27,29 @@ OUT="${KDI1_CI_OUT:-${CI_DIR}/out}"
 WORK="${OUT}/work"
 LOGS="${OUT}/logs"
 SUMMARY="${OUT}/summary.txt"
-HEAVY="${KDI1_DIR}/tools/heavy.sh"
+# Shared heavy-job wrapper. Prefer ../tools/heavy.sh when the checkout has it.
+# A clean GitHub Actions checkout has no firmware/tools/, so fall back to the
+# bundled copy ci/scripts/heavy.sh. scripts/kdi1_heavy_select.sh is shared with
+# scripts/superbuild.sh and checks the bundled copy's pinned sha256 and exec bit.
+HEAVY=""
+HEAVY_FROM_BUNDLE=0
+HEAVY_ERROR="shared heavy-job selector ci/scripts/kdi1_heavy_select.sh missing"
+if [[ -f "${CI_DIR}/scripts/kdi1_heavy_select.sh" ]]; then
+  heavy_rc=0
+  heavy_sel="$(bash "${CI_DIR}/scripts/kdi1_heavy_select.sh" "${KDI1_DIR}" "${CI_DIR}")" || heavy_rc=$?
+  case "${heavy_sel%% *}" in
+    shared|bundle)
+      if [[ "${heavy_rc}" -eq 0 ]]; then HEAVY="${heavy_sel#* }"; fi
+      if [[ "${heavy_sel%% *}" == "bundle" ]]; then HEAVY_FROM_BUNDLE=1; fi
+      ;;
+    bundle-error)
+      HEAVY_FROM_BUNDLE=1
+      HEAVY_ERROR="${heavy_sel#* }"
+      ;;
+    none) HEAVY_ERROR="${heavy_sel#* }" ;;
+    *) HEAVY_ERROR="shared heavy-job selector failed (exit ${heavy_rc})" ;;
+  esac
+fi
 PLATFORM_TMP_OUT="${TMPDIR:-$(dirname "$(mktemp -u)")}/kdi1_wp1_out"
 MISRA_ADDON="/usr/lib/x86_64-linux-gnu/cppcheck/addons/misra.py"
 
@@ -111,8 +133,11 @@ check_ver gcovr 7.2 "$(ver_of gcovr --version)"
 check_ver cmake 3.31.6 "$(ver_of cmake --version)"
 check_ver ninja 1.12.1 "$(ninja --version 2>/dev/null | head -n1)"
 if [[ ! -f "${MISRA_ADDON}" ]]; then record FAIL tools "cppcheck MISRA addon missing: misra.py"; fi
-if [[ ! -x "${HEAVY}" ]]; then record FAIL tools "shared heavy-job wrapper ../tools/heavy.sh missing"; fi
-
+if [[ -z "${HEAVY}" || ! -f "${HEAVY}" ]]; then
+  record FAIL tools "${HEAVY_ERROR}"
+elif [[ "${HEAVY_FROM_BUNDLE}" -eq 1 ]]; then
+  record NOTE tools "../tools/heavy.sh absent; using bundled ci/scripts/heavy.sh"
+fi
 # ---------------------------------------------------------------- pinned WP list
 # ci/wp_list.txt is the canonical WP list (Lead ruling, AC-W8-01). Its sha256 is pinned
 # here so a tampered list fails (N10). ci is tooling, not a WP.
@@ -186,7 +211,18 @@ if [[ -n "${CONTRACTS}" ]]; then
 fi
 
 # ---------------------------------------------------------------- stage copies
-cp -p "${KDI1_DIR}/tools/heavy.sh" "${WORK}/kdi1/tools/heavy.sh"
+# Stage the selected wrapper next to the staged WPs so each WP build_host.sh
+# finds ../tools/heavy.sh even when the checkout has no tools/ directory.
+# The staged copy is under ci/out, so the checkout is not modified.
+if [[ -n "${HEAVY}" && -f "${HEAVY}" ]]; then
+  cp -p "${HEAVY}" "${WORK}/kdi1/tools/heavy.sh"
+  chmod u+x "${WORK}/kdi1/tools/heavy.sh"
+  if [[ "${HEAVY_FROM_BUNDLE}" -eq 1 ]]; then
+    HEAVY="${WORK}/kdi1/tools/heavy.sh"
+  fi
+else
+  record FAIL tools "cannot stage heavy.sh: wrapper not found"
+fi
 # Every WP build_host.sh locates the shared gate at <wp>/../ci/scripts/kdi1_wp_gate.sh,
 # so stage a copy of ci/ (without generated out/) next to the staged WPs.
 mkdir -p "${WORK}/kdi1/ci"
@@ -220,6 +256,23 @@ done
 if [[ -d "${WORK}/kdi1/platform" && ! -d "${WORK}/kdi1/safety_ctrl" && -d "${KDI1_DIR}/safety_ctrl" ]]; then
   mkdir -p "${WORK}/kdi1/safety_ctrl"
   tar -C "${KDI1_DIR}/safety_ctrl" --exclude=./out_host -cf - . | tar -C "${WORK}/kdi1/safety_ctrl" -xf -
+fi
+# WP1 phase 2 also compiles WP3 and WP4 sources from ../vbat and ../can_inv.
+# A single-WP matrix job stages only platform, so stage those siblings too.
+if [[ -d "${WORK}/kdi1/platform" ]]; then
+  for sib in vbat can_inv; do
+    if [[ ! -d "${WORK}/kdi1/${sib}" && -d "${KDI1_DIR}/${sib}" ]]; then
+      mkdir -p "${WORK}/kdi1/${sib}"
+      tar -C "${KDI1_DIR}/${sib}" --exclude=./out_host -cf - . | tar -C "${WORK}/kdi1/${sib}" -xf -
+    fi
+  done
+fi
+# WP2 resolves the vendored FreeRTOS kernel at ../platform/third_party/freertos.
+# Stage a read-only copy when safety_ctrl is built without platform in the WP list,
+# otherwise scripts/build_host.sh exits before writing cppcheck reports.
+if [[ -d "${WORK}/kdi1/safety_ctrl" && ! -d "${WORK}/kdi1/platform" && -d "${KDI1_DIR}/platform" ]]; then
+  mkdir -p "${WORK}/kdi1/platform"
+  tar -C "${KDI1_DIR}/platform" --exclude=./out_host -cf - . | tar -C "${WORK}/kdi1/platform" -xf -
 fi
 
 # ---------------------------------------------------------------- contracts
@@ -353,10 +406,30 @@ harvest_once() { # harvest_once <wp> <copy_dir> <capture_dir>
     cp -p "${gc}" "${cap}/${variant}/${idx}_${base}.gcda" 2>/dev/null || :
     [[ -f "${dir}/${base}.gcno" ]] && cp -p "${dir}/${base}.gcno" "${cap}/${variant}/${idx}_${base}.gcno" 2>/dev/null || :
   done < <(find "${roots[@]}" -name '*.gcda' -newer "${OUT}/capture/${wp}.marker" -print0 2>/dev/null)
-  # cppcheck raw reports, if the WP writes one
+  # cppcheck reports written by the WP gate (multi-config). Names differ by WP:
+  # cppcheck_raw.txt (WP1), cppcheck_revd_*.txt, cppcheck_target_*.txt,
+  # cppcheck_d*.txt, cppcheck_host_d*.txt. Harvest while build_host.sh runs,
+  # because the WP EXIT trap deletes out_host before this function returns.
+  # Copy only a report whose size and mtime are unchanged since the previous
+  # poll, so a report still being written is not captured half-finished.
+  # A later stable copy overwrites the previous one. If the trap removes the
+  # file, the last stable copy stays in the capture directory.
   while IFS= read -r -d '' gc; do
-    cp -p "${gc}" "${cap}/cppcheck_$(printf '%s' "${gc}" | sha256sum | cut -c1-8).txt" 2>/dev/null || :
-  done < <(find "${roots[@]}" -name 'cppcheck_raw*.txt' -newer "${OUT}/capture/${wp}.marker" -print0 2>/dev/null)
+    local key side prev cur dest
+    key="$(printf '%s' "${gc}" | sha256sum | cut -c1-12)"
+    side="${cap}/.cpp_seen_${key}"
+    dest="${cap}/cppcheck_${key}.txt"
+    cur="$(stat -c '%s %Y' "${gc}" 2>/dev/null || true)"
+    [[ -n "${cur}" ]] || continue
+    prev=""
+    [[ -f "${side}" ]] && prev="$(cat "${side}")"
+    printf '%s\n' "${cur}" > "${side}"
+    # Stable across two polls: copy. After build_host.sh has exited, a report
+    # that is still present is complete, so copy it even on the first sighting.
+    if [[ "${CPP_HARVEST_FINAL:-0}" -eq 1 ]] || [[ -n "${prev}" && "${prev}" == "${cur}" ]]; then
+      cp -p "${gc}" "${dest}" 2>/dev/null || :
+    fi
+  done < <(find "${roots[@]}" -type f -name 'cppcheck*.txt' ! -name 'cppcheck_allowlist.txt' -newer "${OUT}/capture/${wp}.marker" -print0 2>/dev/null)
 }
 
 fr12_gate() { # fr12_gate <wp> <copy_dir> <capture_dir>
@@ -381,18 +454,15 @@ fr12_gate() { # fr12_gate <wp> <copy_dir> <capture_dir>
     else record FAIL "${wp} FR-12" "format check failed, see logs/${wp}_fr12.log"; fi
     return
   fi
-  if [[ "${#reports[@]}" -gt 0 ]]; then
-    python3 "${CI_DIR}/scripts/check_cppcheck_allowlist.py" --allowlist "${al}" --root "${d}" --deviations "${dev}" "${strict[@]}" "${reports[@]}" > "${log}" 2>&1 || rc=$?
-  else
-    rc=0
-    rerun_cppcheck "${wp}" "${d}" "${cap}"
-    for f in "${cap}"/rerun_*.txt; do [[ -f "${f}" ]] && reports+=("${f}"); done
-    if [[ "${#reports[@]}" -eq 0 ]]; then
-      record FAIL "${wp} FR-12" "no cppcheck report available for stale-entry check"
-      return
-    fi
-    python3 "${CI_DIR}/scripts/check_cppcheck_allowlist.py" --allowlist "${al}" --root "${d}" --deviations "${dev}" "${strict[@]}" "${reports[@]}" > "${log}" 2>&1 || rc=$?
+  # Use only the WP's own multi-config cppcheck reports. Do not fall back to a
+  # generic cppcheck rerun: that rerun drops host stubs and WP target macros and
+  # applies suppressions the WP gate does not use, which falsely reports stale
+  # or undocumented allowlist entries. Zero harvested reports fails closed.
+  if [[ "${#reports[@]}" -eq 0 ]]; then
+    record FAIL "${wp} FR-12" "no cppcheck report harvested from the WP gate (fail closed)"
+    return
   fi
+  python3 "${CI_DIR}/scripts/check_cppcheck_allowlist.py" --allowlist "${al}" --root "${d}" --deviations "${dev}" "${strict[@]}" "${reports[@]}" > "${log}" 2>&1 || rc=$?
   local summ; summ="$(grep -E '^(SUMMARY|NOTE FR-12|FAIL)' "${log}" | tr '\n' ';' || :)"
   if [[ "${rc}" -eq 0 ]]; then
     if grep -q '^NOTE FR-12' "${log}"; then
@@ -405,36 +475,6 @@ fr12_gate() { # fr12_gate <wp> <copy_dir> <capture_dir>
   fi
 }
 
-# Re-run exhaustive cppcheck + MISRA on the WP copy when the WP keeps no raw report.
-# Include dirs and sources are discovered; both REV_D values are analysed so that
-# entries valid in only one variant are not reported stale.
-rerun_cppcheck() {
-  local wp="$1" d="$2" cap="$3" rev
-  local incs=() srcs=()
-  local x
-  for x in include src contracts/include contracts/stubs contracts/frozen contracts/wp1 contracts/wp2 contracts/upstream tests/fakes_inc; do
-    [[ -d "${d}/${x}" ]] && incs+=("-I${d}/${x}")
-  done
-  # Host stubs are test infrastructure and are excluded by the WP gates.
-  while IFS= read -r -d '' x; do srcs+=("${x}"); done < <(find "${d}/src" -name '*.c' -not -path '*/stubs/*' -print0 | sort -z)
-  [[ "${#srcs[@]}" -gt 0 ]] || return 0
-  # Host DEBUG and target RELEASE configurations, both REV_D values, so that
-  # target-only findings (e.g. MMIO casts) are seen and entries are not falsely stale.
-  local cfg
-  for rev in 0 1; do
-   for cfg in host target; do
-    local cfgdefs=(-DBUILD_PROFILE_DEBUG)
-    if [[ "${cfg}" == "target" ]]; then
-      cfgdefs=(-DBUILD_PROFILE_RELEASE=1 -DPLATFORM_TARGET_STM32H7=1 -DSAFETY_CTRL_TARGET_STM32H7=1)
-    fi
-    "${HEAVY}" cppcheck --enable=all --std=c11 --check-level=exhaustive --inline-suppr \
-      --suppress=missingIncludeSystem --suppress=unusedFunction \
-      --addon="${MISRA_ADDON}" "${cfgdefs[@]}" -DKDI1_BOARD_REV_D="${rev}" -DSAFETY_CTRL_BOARD_REV_D="${rev}" \
-      "${incs[@]}" "${srcs[@]}" > "${cap}/rerun_${cfg}_${rev}.txt" 2>&1 || :
-   done
-  done
-}
-
 cmake_gate() { # cmake_gate <wp> <copy_dir>
   local wp="$1" d="$2" b rc
   if [[ ! -f "${d}/CMakeLists.txt" ]]; then
@@ -444,10 +484,20 @@ cmake_gate() { # cmake_gate <wp> <copy_dir>
   for rev in 0 1; do
     b="${OUT}/cmake/${wp}/host_revd_${rev}"
     rc=0
+    # WP7 host CMake defines KDI1_SUPERVISION_TEST_HOOKS for every non-cross
+    # build, and RELEASE + that define hits the mandatory #error guard.
+    # WP6 host CMake likewise defines SERVICE_TEST_HOOKS and
+    # SERVICE_HOST_BOUNDED_LOOP, which its RELEASE #error guard rejects.
+    # Both WPs' own host CMake steps use DEBUG. Keep RELEASE for every other WP.
+    # The guards themselves are not changed; the shared gate still negative-compiles them.
+    local host_profile=(-DKDI1_BUILD_PROFILE=RELEASE -DBUILD_PROFILE_RELEASE=ON)
+    if [[ "${wp}" == "supervision" || "${wp}" == "service" ]]; then
+      host_profile=(-DKDI1_BUILD_PROFILE=DEBUG)
+    fi
     {
       cmake -S "${d}" -B "${b}" -G Ninja \
         -DKDI1_BOARD_REV_D="${rev}" -DSAFETY_CTRL_BOARD_REV_D="${rev}" \
-        -DKDI1_BUILD_PROFILE=RELEASE -DBUILD_PROFILE_RELEASE=ON \
+        "${host_profile[@]}" \
         && cmake --build "${b}" \
         && ctest --test-dir "${b}" --output-on-failure
     } > "${LOGS}/${wp}_cmake_host_revd_${rev}.log" 2>&1 || rc=$?
@@ -457,6 +507,28 @@ cmake_gate() { # cmake_gate <wp> <copy_dir>
       record FAIL "${wp} cmake host REV_D=${rev}" "exit ${rc}, see logs/${wp}_cmake_host_revd_${rev}.log"
     fi
   done
+  # WP6/WP7: in addition to the DEBUG host tests above, build the production
+  # library on the host as RELEASE with the test-hook definitions removed.
+  if [[ "${wp}" == "supervision" || "${wp}" == "service" ]]; then
+    for rev in 0 1; do
+      b="${OUT}/cmake/${wp}/host_release_nohooks_revd_${rev}"
+      rc=0
+      {
+        cmake -S "${d}" -B "${b}" -G Ninja \
+          -DKDI1_BOARD_REV_D="${rev}" -DSAFETY_CTRL_BOARD_REV_D="${rev}" \
+          -DKDI1_BUILD_PROFILE=RELEASE -DBUILD_PROFILE_RELEASE=ON \
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+          -DCMAKE_PROJECT_INCLUDE="${CI_DIR}/scripts/kdi1_host_release_nohooks.cmake" \
+          && cmake --build "${b}" --target "kdi1_${wp}" \
+          && python3 "${CI_DIR}/scripts/kdi1_check_host_release.py" "${b}" "${wp}" "${CI_DIR}/hook_defines/${wp}.txt"
+      } > "${LOGS}/${wp}_cmake_host_release_nohooks_revd_${rev}.log" 2>&1 || rc=$?
+      if [[ "${rc}" -eq 0 ]]; then
+        record PASS "${wp} cmake host RELEASE nohooks REV_D=${rev}" "configure+build exit 0; production library RELEASE, test hooks off"
+      else
+        record FAIL "${wp} cmake host RELEASE nohooks REV_D=${rev}" "exit ${rc}, see logs/${wp}_cmake_host_release_nohooks_revd_${rev}.log"
+      fi
+    done
+  fi
   local tc=""
   for t in "${d}"/cmake/*.cmake; do
     [[ -f "${t}" ]] && tc="${t}" && break
@@ -516,7 +588,9 @@ for wp in "${WPS[@]}"; do
     sleep 0.5
   done
   wait "${bpid}" || rc=$?
+  CPP_HARVEST_FINAL=1
   harvest_once "${wp}" "${d}" "${cap}"
+  CPP_HARVEST_FINAL=0
   tests="$(grep -Eo '[0-9]+ Tests [0-9]+ Failures [0-9]+ Ignored' "${LOGS}/${wp}_build_host.log" | tr '\n' ';' || echo 'none-reported;')"
   cpp="$(grep -E 'cppcheck summary' "${LOGS}/${wp}_build_host.log" | sed 's/^ *//' | tr '\n' ';' || echo 'no cppcheck summary')"
   if [[ "${rc}" -eq 0 ]]; then

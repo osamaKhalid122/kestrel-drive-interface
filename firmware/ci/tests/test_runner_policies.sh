@@ -23,7 +23,11 @@ bad() { fail=$((fail + 1)); echo "FAIL $1"; }
 make_tree() { # make_tree <dir> ; fixture root with tools + contracts + stub WP gates
   local root="$1"
   mkdir -p "${root}/tools" "${root}/contracts"
-  cp -p "${REAL_KDI1}/tools/heavy.sh" "${root}/tools/heavy.sh"
+  if [[ -f "${REAL_KDI1}/tools/heavy.sh" ]]; then
+    cp -p "${REAL_KDI1}/tools/heavy.sh" "${root}/tools/heavy.sh"
+  else
+    cp -p "${CI_DIR}/scripts/heavy.sh" "${root}/tools/heavy.sh"
+  fi
   cp -a "${LEAD_CONTRACTS}/." "${root}/contracts/"
   chmod -R u+w "${root}/contracts"
 }
