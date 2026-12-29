@@ -2,7 +2,7 @@
   (uuid "d4659edb-bb9c-5aa9-b52e-0012c4af7246")
   (paper "A3")
   (title_block
-    (title "the motor inverter (11-52 V LV supply) Vehicle-Side Interface Board - Top Level")
+    (title "KDI-1 Vehicle-Side Interface Board - Top Level")
     (date "2026-12-28")
     (rev "2.1")
     (company "Osama Khalid - PCB Design Assistant")
